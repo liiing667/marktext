@@ -28,6 +28,7 @@ import { getNativeThemeSource, isDarkApplicationTheme } from './nativeTheme'
 import type Accessor from './accessor'
 import type WindowManager from './windowManager'
 import type { PreparedSessionWindow } from '@shared/types/applicationState'
+import { SerialQueue } from './serialQueue'
 
 interface CliArgs {
   _: string[]
@@ -47,6 +48,10 @@ class App {
   private _windowManager: WindowManager
   private _themeListenerRegistered: boolean
   private _initialArgumentsConsumed = false
+  private readonly _externalOpenQueue = new SerialQueue()
+  private _initialStartup: Promise<void> | null = null
+  private readonly _initialStartupGate: Promise<void>
+  private _resolveInitialStartupGate: (() => void) | null = null
 
   constructor(accessor: Accessor, args: Partial<CliArgs>) {
     this._accessor = accessor
@@ -54,6 +59,9 @@ class App {
     this._openFilesCache = []
     this._openFilesTimer = null
     this._windowManager = this._accessor.windowManager
+    this._initialStartupGate = new Promise<void>((resolve) => {
+      this._resolveInitialStartupGate = resolve
+    })
 
     this._listenForIpcMain()
     this._themeListenerRegistered = false
@@ -70,7 +78,7 @@ class App {
     }
 
     app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
-      const { _openFilesCache, _windowManager } = this
+      const { _windowManager } = this
       // `argv` lists switches before the other arguments and adds switches of its
       // own, which separates `--user-data-dir <dir>` from its value (#3020), so
       // parse the unchanged copy a second instance sends as additional data.
@@ -93,13 +101,16 @@ class App {
       }
 
       if (args['--new-window']) {
-        this._openPathList(buf, true)
+        void this._openExternalPaths(buf, true).catch((error) => {
+          this._accessor.sessionHost.report(error)
+        })
         return
       }
 
-      _openFilesCache.push(...buf)
-      if (_openFilesCache.length) {
-        this._openFilesToOpen()
+      if (buf.length) {
+        void this._openExternalPaths(buf, false).catch((error) => {
+          this._accessor.sessionHost.report(error)
+        })
       } else {
         const activeWindow = _windowManager.getActiveWindow()
         if (activeWindow) {
@@ -206,6 +217,7 @@ class App {
     }
 
     this._initialArgumentsConsumed = true
+    const initialPaths = _openFilesCache.splice(0)
 
     nativeTheme.themeSource = getNativeThemeSource({ followSystemTheme, theme })
 
@@ -313,29 +325,9 @@ class App {
       ])
     }
 
-    const createWindow = (): void => {
-      const host = this._accessor.sessionHost
-      const paths = _openFilesCache.splice(0)
-      void host.start(paths, prepared => this._createEditorWindow(null, [], [], {}, {}, prepared), args['--new-window'] === true)
-        .catch(error => host.report(error))
-    }
-
-    if (isLinux) {
-      let windowCreated = false
-
-      const createWindowOnce = (): void => {
-        if (windowCreated) return
-        windowCreated = true
-        createWindow()
-      }
-
-      // Wait for theme to settle (Linux-specific issue?)
-      nativeTheme.once('updated', createWindowOnce)
-      // Fallback timeout in case 'updated' never fires (no theme change)
-      setTimeout(createWindowOnce, 150)
-    } else {
-      createWindow()
-    }
+    void this._startInitialStartup(initialPaths).catch((error) => {
+      this._accessor.sessionHost.report(error)
+    })
 
     //   try {
     //     // write screenshot image into screenshot folder.
@@ -359,10 +351,57 @@ class App {
         }
         this._openFilesTimer = setTimeout(() => {
           this._openFilesTimer = null
-          this._openFilesToOpen()
+          this._openFilesToOpen().catch((error) => {
+            this._accessor.sessionHost.report(error)
+          })
         }, 100)
       }
     }
+  }
+
+  private _startInitialStartup(initialPaths: PathInfo[]): Promise<void> {
+    if (this._initialStartup) {
+      return this._initialStartup
+    }
+
+    this._initialStartup = this._runInitialStartup(initialPaths)
+    void this._initialStartup.finally(() => this._resolveInitialStartupGate?.())
+    return this._initialStartup
+  }
+
+  private async _runInitialStartup(initialPaths: PathInfo[]): Promise<void> {
+    if (isLinux) {
+      await new Promise<void>((resolve) => {
+        let settled = false
+        let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          nativeTheme.off('updated', finish)
+          clearTimeout(fallbackTimer)
+          resolve()
+        }
+
+        nativeTheme.once('updated', finish)
+        // The theme update event is not emitted when the current theme is already stable.
+        fallbackTimer = setTimeout(finish, 150)
+      })
+    }
+
+    await this._accessor.sessionHost.start(
+      initialPaths,
+      prepared => this._createEditorWindow(null, [], [], {}, {}, prepared),
+      this._args['--new-window'] === true
+    )
+  }
+
+  private _openExternalPaths(pathsToOpen: PathInfo[], forceNewWindow: boolean): Promise<void> {
+    return this._externalOpenQueue.enqueue(async() => {
+      // A second invocation can arrive while the cold-start plan is still reading state.
+      // Waiting here prevents it from creating a competing window before the startup window exists.
+      await (this._initialStartup ?? this._initialStartupGate).catch(() => undefined)
+      this._openPathList(pathsToOpen, forceNewWindow)
+    })
   }
 
   private _createEditorWindow(
@@ -373,19 +412,29 @@ class App {
     fileOptions: Record<string, FileOpenOptions> = {},
     preparedSession?: PreparedSessionWindow
   ): EditorWindow {
-    const editor = new EditorWindow(this._accessor, preparedSession)
-    const nativeWindow = editor.createWindow(
-      rootDirectory,
-      fileList,
-      markdownList,
-      options,
-      fileOptions
-    )
-    this._windowManager.add(editor)
-    if (this._windowManager.windowCount === 1) {
-      this._accessor.menu.setActiveWindow(nativeWindow.id)
+    let editor: EditorWindow | undefined
+    try {
+      editor = new EditorWindow(this._accessor, preparedSession)
+      const nativeWindow = editor.createWindow(
+        rootDirectory,
+        fileList,
+        markdownList,
+        options,
+        fileOptions
+      )
+      this._windowManager.add(editor)
+      if (this._windowManager.windowCount === 1) {
+        this._accessor.menu.setActiveWindow(nativeWindow.id)
+      }
+      return editor
+    } catch (error) {
+      if (editor) {
+        const nativeWindowId = editor.id
+        this._accessor.sessionHost.handleEditorFailure(editor, error)
+        if (nativeWindowId !== null) this._windowManager.remove(nativeWindowId)
+      }
+      throw error
     }
-    return editor
   }
 
   private _createSettingWindow(category?: string | null): void {
@@ -397,8 +446,10 @@ class App {
     }
   }
 
-  private _openFilesToOpen(): void {
-    this._openPathList(this._openFilesCache, false)
+  private async _openFilesToOpen(): Promise<void> {
+    const pathsToOpen = this._openFilesCache.splice(0)
+    if (pathsToOpen.length === 0) return
+    await this._openExternalPaths(pathsToOpen, false)
   }
 
   /** CLI --new-window groups the explicit targets in one fresh window. */

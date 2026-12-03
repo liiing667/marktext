@@ -112,21 +112,7 @@ export class SessionHost {
       },
       commit: (snapshots, windowId) => this._owner().closeWindows(snapshots, windowId),
       destroy: async(id) => {
-        const editor = this._editors.get(id)
-        if (!editor) return
-        if (editor.id !== null) this._accessor.menu.removeWindowMenu(editor.id)
-        editor.destroy()
-        this._editors.delete(id)
-        this._contexts.delete(id)
-        this._readyRenderers.delete(id)
-        this._statuses.delete(id)
-        this._geometryWriters.get(id)?.cancel()
-        this._geometryWriters.delete(id)
-        this._windowOperations.delete(id)
-        this._checkpointQueues.delete(id)
-        this._previews.delete(id)
-        this._previewRequests.delete(id)
-        this._untitledNumbers.delete(id)
+        this._disposeEditor(id)
       }
     })
     this._registerIpc()
@@ -138,7 +124,11 @@ export class SessionHost {
       void this._coordinator
         .quit()
         .then(() => {
-          if (this._owner().getState().session.lifecycle === SessionLifecycle.CLOSED && this._editors.size === 0) {
+          this._reapUnregisteredEditors()
+          if (
+            this._owner().getState().session.lifecycle === SessionLifecycle.CLOSED &&
+            this._editors.size === 0
+          ) {
             this._quitAllowed = true
             app.quit()
           }
@@ -153,6 +143,66 @@ export class SessionHost {
   private _owner(): CheckpointService {
     if (!this._service) throw new Error('Session is not initialized')
     return this._service
+  }
+
+  private _disposeEditor(windowId: string): void {
+    const editor = this._editors.get(windowId)
+    if (!editor) return
+
+    if (editor.id !== null) this._accessor.menu.removeWindowMenu(editor.id)
+    editor.destroy()
+    this._editors.delete(windowId)
+    this._contexts.delete(windowId)
+    this._readyRenderers.delete(windowId)
+    this._statuses.delete(windowId)
+    this._geometryWriters.get(windowId)?.cancel()
+    this._geometryWriters.delete(windowId)
+    this._windowOperations.delete(windowId)
+    this._checkpointQueues.delete(windowId)
+    this._previews.delete(windowId)
+    this._previewRequests.delete(windowId)
+    this._untitledNumbers.delete(windowId)
+  }
+
+  /**
+   * Removes a native window whose session was never accepted by CheckpointService.
+   * Such a window cannot contain a checkpointed user document, so force cleanup
+   * does not bypass save consent for a real editor.
+   */
+  disposeFailedEditor(editor: EditorWindow): void {
+    const windowId = editor.sessionStateId
+    if (this._editors.get(windowId) === editor) {
+      this._disposeEditor(windowId)
+      return
+    }
+    editor.destroy()
+  }
+
+  /**
+   * A binding failure can leave a hidden BrowserWindow and a rejected ready promise.
+   * Registered session windows still use the consent coordinator; unregistered
+   * startup races are removed from the shared native registry immediately.
+   */
+  handleEditorFailure(editor: EditorWindow, error: unknown): void {
+    const windowId = editor.sessionStateId
+    this.report(error, windowId)
+
+    if (!this._service?.getWindow(windowId)) {
+      this.disposeFailedEditor(editor)
+      return
+    }
+
+    void this._coordinator.closeWindow(windowId).catch(closeError => {
+      this.report(closeError, windowId)
+    })
+  }
+
+  /** Drops runtime entries for windows that no longer have a durable session membership. */
+  private _reapUnregisteredEditors(): void {
+    for (const windowId of [...this._editors.keys()]) {
+      if (this._service?.getWindow(windowId)) continue
+      this._disposeEditor(windowId)
+    }
   }
 
   private _defaultFormat(): SaveFormatState {
@@ -887,8 +937,30 @@ export class SessionHost {
   }
 
   async closeWindow(editor: EditorWindow): Promise<void> {
-    await editor.sessionReady
-    if (editor.sessionStateId) await this._coordinator.closeWindow(editor.sessionStateId)
+    const windowId = editor.sessionStateId
+    let sessionError: unknown = null
+    try {
+      await editor.sessionReady
+    } catch (error) {
+      sessionError = error
+      this.report(error, windowId)
+    }
+
+    if (sessionError !== null) {
+      if (this._service?.getWindow(windowId)) {
+        try {
+          await this._coordinator.closeWindow(windowId)
+        } catch (error) {
+          this.report(error, windowId)
+        }
+      } else {
+        this._disposeEditor(windowId)
+      }
+    } else if (windowId) {
+      await this._coordinator.closeWindow(windowId)
+    }
+
+    this._reapUnregisteredEditors()
     if (this._editors.size === 0 && process.platform !== 'darwin') app.quit()
   }
 

@@ -94,7 +94,7 @@ class EditorWindow extends BaseWindow {
       prepared.snapshot.id = this.sessionStateId
       return host.bindEditor(this, prepared)
     })
-    void this.sessionReady.catch(error => host.report(error, this.sessionStateId))
+    void this.sessionReady.catch(error => host.handleEditorFailure(this, error))
 
     if (spellcheckerEnabled && !isOsx) {
       try {

@@ -6,6 +6,7 @@ import type {
   DocumentSnapshot,
   ProjectViewState,
   RecoveryRecord,
+  WindowGeometryState,
   WindowLayoutState,
   WindowSnapshot,
   WorkspaceDescriptor,
@@ -33,7 +34,13 @@ export interface StartupPlanInput {
 /** Native IO instructions; each variant carries only the data needed to open that window. */
 export type StartupWindowPlan =
   | { kind: 'explicit'; targets: ExplicitTarget[] }
-  | { kind: 'empty'; layout: WindowLayoutState }
+  | {
+    kind: 'empty'
+    layout: WindowLayoutState
+    restoreLayout?: boolean
+    geometry?: WindowGeometryState
+    restoreGeometry?: boolean
+  }
   | {
     kind: 'restore'
     snapshot: WindowSnapshot
@@ -46,6 +53,9 @@ export type StartupWindowPlan =
     activeFileKey: string | null
     projectView: ProjectViewState
     layout: WindowLayoutState
+    restoreLayout?: boolean
+    geometry?: WindowGeometryState
+    restoreGeometry?: boolean
   }
 
 const defaultLayout = (preferences: PlanningPreferences): WindowLayoutState =>
@@ -109,6 +119,12 @@ export const buildWorkspacePlan = (
       preferences.restoreLayoutState && recent
         ? structuredClone(recent.layout)
         : defaultLayout(preferences),
+    restoreLayout: preferences.restoreLayoutState && !!recent,
+    geometry:
+      preferences.restoreLayoutState && recent?.geometry
+        ? structuredClone(recent.geometry)
+        : undefined,
+    restoreGeometry: preferences.restoreLayoutState && !!recent?.geometry,
     projectView:
       preferences.restoreLayoutState && recent
         ? structuredClone(recent.projectView)
@@ -123,7 +139,14 @@ export const buildStartupPlan = (input: StartupPlanInput): StartupWindowPlan[] =
     layout:
       preferences.restoreLayoutState && state.recentEmptyWindowLayout
         ? structuredClone(state.recentEmptyWindowLayout.layout)
-        : defaultLayout(preferences)
+        : defaultLayout(preferences),
+    restoreLayout: preferences.restoreLayoutState && !!state.recentEmptyWindowLayout,
+    geometry:
+      preferences.restoreLayoutState && state.recentEmptyWindowLayout?.geometry
+        ? structuredClone(state.recentEmptyWindowLayout.geometry)
+        : undefined,
+    restoreGeometry:
+      preferences.restoreLayoutState && !!state.recentEmptyWindowLayout?.geometry
   })
   if (input.request?.kind === 'explicit') {
     const targets = structuredClone(input.request.targets)

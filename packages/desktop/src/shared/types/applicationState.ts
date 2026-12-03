@@ -68,6 +68,13 @@ export interface WindowLayoutState {
   modes: { sourceCode: boolean; focus: boolean; typewriter: boolean }
 }
 
+/**
+ * Why a window's chrome differs from the safe defaults.
+ * `migrated` covers derived or legacy values; only user and restored chrome may
+ * replace an already remembered layout.
+ */
+export type WindowChromeOrigin = 'default' | 'migrated' | 'restored' | 'user'
+
 /** Folder folding owned by one workspace root. */
 export interface RootViewState {
   rootId: RootId
@@ -111,6 +118,9 @@ export interface WindowSnapshot {
   workspace: WorkspaceDescriptor | null
   geometry: WindowGeometryState
   layout: WindowLayoutState
+  // Optional for states written before origins were recorded; treated as authoritative.
+  layoutOrigin?: WindowChromeOrigin
+  geometryOrigin?: WindowChromeOrigin
   projectView: ProjectViewState
   // Array order is tab order. There is at most one tab per document in a window.
   documents: DocumentSnapshot[]
@@ -146,6 +156,8 @@ export interface WorkspaceRecentState {
   // Identifies the window allowed to refresh this cached workspace in the background.
   sourceWindowId: WindowStateId
   layout: WindowLayoutState
+  // Kept together with layout so explicit file launches restore both from one record.
+  geometry?: WindowGeometryState
   projectView: ProjectViewState
   // Reopening templates only: no draft IDs, recovery references, or Markdown bodies.
   files: WorkspaceFileState[]
@@ -165,6 +177,7 @@ export interface ApplicationState {
   recentEmptyWindowLayout: {
     updatedAtMs: TimestampMs
     layout: WindowLayoutState
+    geometry?: WindowGeometryState
   } | null
 }
 
@@ -244,6 +257,8 @@ export interface WindowCheckpointRequest {
   // Null for normal checkpoints; otherwise matches the pending native close request.
   closeTransactionId: string | null
   layout: WindowLayoutState
+  // True only when the user changed the layout after it was initialized.
+  layoutChanged?: boolean
   projectView: ProjectViewState
   documents: RendererDocumentCheckpoint[]
   activeDocumentId: DocumentId | null

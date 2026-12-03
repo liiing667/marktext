@@ -42,8 +42,8 @@ export const fitWindowGeometry = (
   const bounds = {
     x: Number.isFinite(input.x) ? input.x : 0,
     y: Number.isFinite(input.y) ? input.y : 0,
-    width: Number.isFinite(input.width) ? input.width : 1200,
-    height: Number.isFinite(input.height) ? input.height : 800
+    width: Number.isFinite(input.width) && input.width > 0 ? input.width : 1200,
+    height: Number.isFinite(input.height) && input.height > 0 ? input.height : 800
   }
   const display = displayFor(bounds, displays, state.displayId, primary)
   const area = display.workArea

@@ -1,4 +1,5 @@
 import { STATE_LIMITS } from '../types/applicationState'
+import { chromeOriginIsAuthoritative } from './windowChrome'
 import type {
   ApplicationState,
   DocumentSnapshot,
@@ -79,15 +80,27 @@ export const rememberWindowContext = (
 ): ApplicationState => {
   const isActive = state.session.activeWindowId === snapshot.id
   if (!snapshot.workspace || snapshot.workspace.roots.length === 0) {
-    return isActive
-      ? {
-        ...state,
-        recentEmptyWindowLayout: {
-          updatedAtMs: snapshot.updatedAtMs,
-          layout: structuredClone(snapshot.layout)
-        }
+    if (!isActive) return state
+    const previous = state.recentEmptyWindowLayout
+    const layoutIsCurrent = chromeOriginIsAuthoritative(snapshot.layoutOrigin)
+    const geometryIsCurrent = chromeOriginIsAuthoritative(snapshot.geometryOrigin)
+    if (previous && !layoutIsCurrent && !geometryIsCurrent) return state
+    const layout =
+      previous && !layoutIsCurrent
+        ? structuredClone(previous.layout)
+        : structuredClone(snapshot.layout)
+    const geometry =
+      previous?.geometry && !geometryIsCurrent
+        ? structuredClone(previous.geometry)
+        : structuredClone(snapshot.geometry)
+    return {
+      ...state,
+      recentEmptyWindowLayout: {
+        updatedAtMs: snapshot.updatedAtMs,
+        layout,
+        geometry
       }
-      : state
+    }
   }
   const existing = state.recentWorkspaces.find(
     (entry) => entry.workspace.id === snapshot.workspace?.id
@@ -109,11 +122,20 @@ export const rememberWindowContext = (
   const active = snapshot.documents.find((document) => document.id === snapshot.activeDocumentId)
   const activeKey = active?.resource.kind === 'file' ? active.resource.location.key : null
   const rootIds = new Set(snapshot.workspace.roots.map((root) => root.id))
+  const layout =
+    existing && !chromeOriginIsAuthoritative(snapshot.layoutOrigin)
+      ? structuredClone(existing.layout)
+      : structuredClone(snapshot.layout)
+  const geometry =
+    existing?.geometry && !chromeOriginIsAuthoritative(snapshot.geometryOrigin)
+      ? structuredClone(existing.geometry)
+      : structuredClone(snapshot.geometry)
   const entry: WorkspaceRecentState = {
     workspace: structuredClone(snapshot.workspace),
     sourceWindowId: snapshot.id,
     updatedAtMs: snapshot.updatedAtMs,
-    layout: structuredClone(snapshot.layout),
+    layout,
+    geometry,
     files,
     activeFileKey: files.some((file) => file.location.key === activeKey)
       ? activeKey

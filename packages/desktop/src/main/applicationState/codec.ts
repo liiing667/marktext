@@ -1,11 +1,16 @@
 import { RecoveryStatus, SessionLifecycle } from '@shared/types/applicationState'
 import path from 'node:path'
-import { createDefaultLayout } from '@shared/applicationState/defaults'
+import {
+  createDefaultLayout,
+  createDefaultWindowGeometry
+} from '@shared/applicationState/defaults'
 import type {
   ApplicationState,
   DocumentSnapshot,
   FileLocation,
   RecoveryRecord,
+  WindowChromeOrigin,
+  WindowGeometryState,
   WindowLayoutState,
   WindowSnapshot,
   WorkspaceDescriptor,
@@ -20,6 +25,17 @@ const object = (value: unknown): value is ObjectValue =>
 const finite = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 const nonnegative = (value: unknown): value is number => finite(value) && value >= 0
+const chromeOrigin = (value: unknown): WindowChromeOrigin | undefined => {
+  switch (value) {
+    case 'default':
+    case 'migrated':
+    case 'restored':
+    case 'user':
+      return value
+    default:
+      return undefined
+  }
+}
 export const validIdentity = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 const hash = (value: unknown): value is string =>
@@ -71,12 +87,18 @@ const layout = (value: unknown): WindowLayoutState => {
     if (sidebar.activeView === 'files' || sidebar.activeView === 'search')
       result.sidebar.activeView = sidebar.activeView
     if (finite(sidebar.preferredWidthPx))
-      result.sidebar.preferredWidthPx = Math.max(220, sidebar.preferredWidthPx)
+      result.sidebar.preferredWidthPx = Math.min(
+        10000,
+        Math.max(220, sidebar.preferredWidthPx)
+      )
     if (object(sidebar.openedFiles)) {
       if (typeof sidebar.openedFiles.expanded === 'boolean')
         result.sidebar.openedFiles.expanded = sidebar.openedFiles.expanded
       if (nonnegative(sidebar.openedFiles.preferredHeightPx))
-        result.sidebar.openedFiles.preferredHeightPx = sidebar.openedFiles.preferredHeightPx
+        result.sidebar.openedFiles.preferredHeightPx = Math.min(
+          10000,
+          sidebar.openedFiles.preferredHeightPx
+        )
     }
   }
   if (object(value.outline)) {
@@ -94,6 +116,34 @@ const layout = (value: unknown): WindowLayoutState => {
     }
   }
   return result
+}
+
+/**
+ * Geometry is validated separately from layout and documents: one unusable
+ * rectangle must not make an otherwise valid window disappear.
+ */
+const geometry = (value: unknown): WindowGeometryState => {
+  if (!object(value) || !object(value.normalBounds)) return createDefaultWindowGeometry()
+  const bounds = value.normalBounds
+  if (
+    !finite(bounds.x) ||
+    !finite(bounds.y) ||
+    !finite(bounds.width) ||
+    !finite(bounds.height) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0
+  )
+    return createDefaultWindowGeometry()
+  return {
+    normalBounds: {
+      x: bounds.x,
+      y: bounds.y,
+      width: Math.max(550, bounds.width),
+      height: Math.max(350, bounds.height)
+    },
+    maximized: value.maximized === true,
+    displayId: typeof value.displayId === 'string' ? value.displayId : null
+  }
 }
 
 const baseline = (value: unknown): DiskBaseline | null => {
@@ -266,13 +316,9 @@ export const parseWindowSnapshot = (value: unknown): WindowSnapshot | null => {
     !validIdentity(value.id) ||
     !nonnegative(value.updatedAtMs) ||
     !nonnegative(value.lastActivatedAtMs) ||
-    !Array.isArray(value.documents) ||
-    !object(value.geometry) ||
-    !object(value.geometry.normalBounds)
+    !Array.isArray(value.documents)
   )
     return null
-  const bounds = value.geometry.normalBounds
-  if (![bounds.x, bounds.y, bounds.width, bounds.height].every(finite)) return null
   const documents = value.documents
     .map(parseDocument)
     .filter((entry): entry is DocumentSnapshot => entry !== null)
@@ -284,23 +330,18 @@ export const parseWindowSnapshot = (value: unknown): WindowSnapshot | null => {
       unique.push(document)
     }
   }
+  const layoutOrigin = chromeOrigin(value.layoutOrigin)
+  const geometryOrigin = chromeOrigin(value.geometryOrigin)
   return {
     id: value.id,
     updatedAtMs: value.updatedAtMs,
     lastActivatedAtMs: value.lastActivatedAtMs,
     workspace: workspace(value.workspace),
     layout: layout(value.layout),
+    ...(layoutOrigin ? { layoutOrigin } : {}),
     projectView: projectView(value.projectView),
-    geometry: {
-      normalBounds: {
-        x: bounds.x as number,
-        y: bounds.y as number,
-        width: Math.max(550, bounds.width as number),
-        height: Math.max(350, bounds.height as number)
-      },
-      maximized: value.geometry.maximized === true,
-      displayId: typeof value.geometry.displayId === 'string' ? value.geometry.displayId : null
-    },
+    geometry: geometry(value.geometry),
+    ...(geometryOrigin ? { geometryOrigin } : {}),
     documents: unique,
     activeDocumentId: unique.some((document) => document.id === value.activeDocumentId)
       ? (value.activeDocumentId as string)
@@ -375,6 +416,7 @@ export const parseApplicationState = (input: unknown): ApplicationState => {
         updatedAtMs: entry.updatedAtMs,
         sourceWindowId: entry.sourceWindowId,
         layout: layout(entry.layout),
+        ...(object(entry.geometry) ? { geometry: geometry(entry.geometry) } : {}),
         projectView: projectView(entry.projectView),
         files,
         activeFileKey: files.some((file) => file.location.key === entry.activeFileKey)
@@ -405,7 +447,11 @@ export const parseApplicationState = (input: unknown): ApplicationState => {
       : (recentWorkspaces[0]?.workspace.id ?? null),
     recentEmptyWindowLayout:
       object(empty) && nonnegative(empty.updatedAtMs)
-        ? { updatedAtMs: empty.updatedAtMs, layout: layout(empty.layout) }
+        ? {
+          updatedAtMs: empty.updatedAtMs,
+          layout: layout(empty.layout),
+          ...(object(empty.geometry) ? { geometry: geometry(empty.geometry) } : {})
+        }
         : null
   }
 }

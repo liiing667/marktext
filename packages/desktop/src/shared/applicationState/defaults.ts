@@ -1,5 +1,15 @@
 import { SessionLifecycle } from '../types/applicationState'
-import type { ApplicationState, WindowLayoutState } from '../types/applicationState'
+import type {
+  ApplicationState,
+  WindowGeometryState,
+  WindowLayoutState
+} from '../types/applicationState'
+
+export const createDefaultWindowGeometry = (): WindowGeometryState => ({
+  normalBounds: { x: 0, y: 0, width: 1200, height: 800 },
+  maximized: false,
+  displayId: null
+})
 
 export const createDefaultLayout = (
   preferences: { tocPosition: 'left' | 'right'; sourceCodeModeEnabled: boolean } = {

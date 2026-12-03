@@ -47,6 +47,8 @@ class WindowSession {
   private _workspace: WindowInitialization['snapshot']['workspace'] = null
   private _sequence = 0
   private _initializing = true
+  // Set only by changes made after the persisted layout finished initializing.
+  private _layoutChanged = false
   private _interactionEpoch = 0
   private _deferredSelection: string | null = null
   private _queue: Promise<unknown> = Promise.resolve()
@@ -237,6 +239,7 @@ class WindowSession {
     preserve = false
   ): Promise<void> {
     this._initializing = true
+    this._layoutChanged = false
     this._schedule.cancel()
     this._workspace = initialized.snapshot.workspace
     this._context = initialized.context
@@ -273,7 +276,10 @@ class WindowSession {
       }
       return [file]
     })
-    this._layout.INITIALIZE_WINDOW_LAYOUT(initialized.snapshot.layout, () => this._schedule())
+    this._layout.INITIALIZE_WINDOW_LAYOUT(initialized.snapshot.layout, () => {
+      this._layoutChanged = true
+      this._schedule()
+    })
     if (initialized.projectRoots) this._project.APPLY_ROOTS(initialized.projectRoots)
     this._project.RESTORE_PROJECT_VIEW(
       initialized.snapshot.workspace,
@@ -462,6 +468,7 @@ class WindowSession {
       sequence: ++this._sequence,
       closeTransactionId: transactionId,
       layout: this._layout.CAPTURE_WINDOW_LAYOUT(),
+      layoutChanged: this._layoutChanged,
       projectView: this._project.CAPTURE_PROJECT_VIEW(
         this._workspace
       ),

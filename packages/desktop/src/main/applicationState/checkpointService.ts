@@ -221,6 +221,7 @@ export class CheckpointService {
         const parsed = parseWindowSnapshot({
           ...snapshot,
           layout: captured.layout,
+          layoutOrigin: captured.layoutChanged === true ? 'user' : snapshot.layoutOrigin,
           projectView: captured.projectView,
           documents: updates.map((update) => update.entry.snapshot),
           activeDocumentId: captured.activeDocumentId,

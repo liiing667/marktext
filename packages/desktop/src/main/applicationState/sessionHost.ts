@@ -11,7 +11,10 @@ import type { FileOpenOptions } from '../windows/editor'
 import { loadMarkdownFile, loadCliMarkdownFile, writeMarkdownFile } from '../filesystem/markdown'
 import { t } from '../i18n'
 import { documentWrites } from '../filesystem/documentWrites'
-import { createDefaultLayout } from '@shared/applicationState/defaults'
+import {
+  createDefaultLayout,
+  createDefaultWindowGeometry
+} from '@shared/applicationState/defaults'
 import { RecoveryStatus, SessionLifecycle } from '@shared/types/applicationState'
 import { StartupAction } from '@shared/types/preferences'
 import { activateSessionWindow } from '@shared/applicationState/session'
@@ -25,6 +28,7 @@ import type {
   ApplicationState,
   DocumentSnapshot,
   RecoveryRecord,
+  WindowGeometryState,
   WindowSnapshot,
   WindowInitialization,
   RuntimeWindowContext,
@@ -41,7 +45,16 @@ import { CheckpointService } from './checkpointService'
 import { CloseCoordinator } from './closeCoordinator'
 import { createStateId, createFileLocation, createWorkspaceDescriptor } from './identity'
 import { contentSha256 } from 'common/filesystem'
-import { applyWindowGeometry, captureWindowGeometry } from './windowGeometry'
+import {
+  applyWindowGeometry,
+  captureWindowGeometry,
+  fitWindowGeometry
+} from './windowGeometry'
+import {
+  chromeOriginIsAuthoritative,
+  resolveRememberedWindowChrome,
+  type RememberedWindowChrome
+} from '@shared/applicationState/windowChrome'
 import type { SidebarMoveRequest, SidebarMoveResult } from '@shared/types/project'
 import { confirmAndMoveSidebarItem } from '../filesystem/sidebarMove'
 import { containsPath } from 'common/filesystem/paths'
@@ -185,12 +198,10 @@ export class SessionHost {
       updatedAtMs: now,
       lastActivatedAtMs: now,
       workspace: null,
-      geometry: {
-        normalBounds: { x: 0, y: 0, width: 1200, height: 800 },
-        maximized: false,
-        displayId: null
-      },
+      geometry: createDefaultWindowGeometry(),
       layout: createDefaultLayout(this._accessor.preferences.getAll()),
+      layoutOrigin: 'default',
+      geometryOrigin: 'default',
       projectView: { roots: [] },
       documents: [],
       activeDocumentId: null
@@ -289,6 +300,7 @@ export class SessionHost {
     }
     const records = new Map<string, RecoveryRecord[]>()
     const selected = buildStartupPlan(input)
+    const rememberedChrome = resolveRememberedWindowChrome(previous, preferences)
     for (const plan of selected) {
       if (plan.kind === 'restore') {
         try {
@@ -302,7 +314,12 @@ export class SessionHost {
     const plans = buildStartupPlan({ ...input, recoveryRecords: records })
     const prepared: PreparedSessionWindow[] = []
     for (const plan of plans) {
-      const window = await this._preparePlan(plan, paths, plan.kind === 'restore' ? records.get(plan.snapshot.id) : undefined)
+      const window = await this._preparePlan(
+        plan,
+        paths,
+        plan.kind === 'restore' ? records.get(plan.snapshot.id) : undefined,
+        plan.kind === 'explicit' ? rememberedChrome : undefined
+      )
       if (window.openable) prepared.push(window)
     }
     if (!prepared.length) prepared.push(await this.prepareNewWindow(null, [], []))
@@ -336,7 +353,8 @@ export class SessionHost {
   private async _preparePlan(
     plan: StartupWindowPlan,
     paths: StartupPath[],
-    records: readonly RecoveryRecord[] = []
+    records: readonly RecoveryRecord[] = [],
+    rememberedChrome?: RememberedWindowChrome | null
   ): Promise<PreparedSessionWindow> {
     if (plan.kind === 'explicit') {
       const folders = plan.targets.flatMap((target) =>
@@ -350,12 +368,25 @@ export class SessionHost {
       const prepared = workspace
         ? await this._prepareExplicitWorkspace(workspace, files, options)
         : await this.prepareNewWindow(null, files, [], options)
+      if (rememberedChrome) {
+        prepared.snapshot.layout = structuredClone(rememberedChrome.layout)
+        prepared.snapshot.geometry = structuredClone(rememberedChrome.geometry)
+        prepared.snapshot.layoutOrigin = 'restored'
+        prepared.snapshot.geometryOrigin = 'restored'
+        prepared.restoreGeometry = true
+      } else prepared.snapshot.layoutOrigin = 'migrated'
       prepared.rememberPaths = [...folders, ...files]
       return prepared
     }
     if (plan.kind === 'empty') {
       const prepared = await this.prepareNewWindow(null, [], [])
       prepared.snapshot.layout = plan.layout
+      prepared.snapshot.layoutOrigin = plan.restoreLayout ? 'restored' : 'migrated'
+      if (plan.geometry) {
+        prepared.snapshot.geometry = structuredClone(plan.geometry)
+        prepared.snapshot.geometryOrigin = 'restored'
+        prepared.restoreGeometry = true
+      }
       return prepared
     }
     if (plan.kind === 'workspace') {
@@ -370,7 +401,13 @@ export class SessionHost {
       prepared.rememberPaths = []
       prepared.snapshot.workspace = plan.workspace
       prepared.snapshot.layout = plan.layout
+      prepared.snapshot.layoutOrigin = plan.restoreLayout ? 'restored' : 'migrated'
       prepared.snapshot.projectView = plan.projectView
+      if (plan.geometry) {
+        prepared.snapshot.geometry = structuredClone(plan.geometry)
+        prepared.snapshot.geometryOrigin = 'restored'
+        prepared.restoreGeometry = true
+      }
       for (const document of prepared.snapshot.documents) {
         const file = plan.files.find(
           (file) =>
@@ -387,6 +424,22 @@ export class SessionHost {
       return prepared
     }
     const snapshot = structuredClone(plan.snapshot)
+    snapshot.layoutOrigin =
+      plan.restoreGeometry &&
+      snapshot.layoutOrigin &&
+      chromeOriginIsAuthoritative(snapshot.layoutOrigin)
+        ? snapshot.layoutOrigin
+        : plan.restoreGeometry
+          ? 'restored'
+          : 'migrated'
+    snapshot.geometryOrigin =
+      plan.restoreGeometry &&
+      snapshot.geometryOrigin &&
+      chromeOriginIsAuthoritative(snapshot.geometryOrigin)
+        ? snapshot.geometryOrigin
+        : plan.restoreGeometry
+          ? 'restored'
+          : 'default'
     const contents: RegisteredDocumentContent[] = []
     const documents: DocumentSnapshot[] = []
     const statuses: PreparedSessionWindow['statuses'] = []
@@ -598,28 +651,66 @@ export class SessionHost {
     for (const pathname of prepared.rememberPaths ?? [])
       this._accessor.menu.addRecentlyUsedDocument(pathname)
     let geometry = prepared.restoreGeometry ? prepared.snapshot.geometry : undefined
-    const updateGeometry = (): void => {
+    const restoredTarget = prepared.restoreGeometry
+      ? fitWindowGeometry(prepared.snapshot.geometry, displays(), primary())
+      : null
+    // A clamped frame caused by an unavailable display must not replace the remembered one.
+    let awaitingUserGeometry = !!restoredTarget
+    let userGeometryGesture = false
+    const displayFallbackUntil = prepared.snapshot.geometry.displayId !== null &&
+      !displays().some((display) => display.id === prepared.snapshot.geometry.displayId)
+      ? Date.now() + 1500
+      : 0
+    const sameFrame = (left: WindowGeometryState, right: WindowGeometryState): boolean =>
+      left.normalBounds.x === right.normalBounds.x &&
+      left.normalBounds.y === right.normalBounds.y &&
+      left.normalBounds.width === right.normalBounds.width &&
+      left.normalBounds.height === right.normalBounds.height &&
+      left.maximized === right.maximized
+    const updateGeometry = (origin: 'initial' | 'event' = 'initial'): void => {
       if (native.isDestroyed() || !this._owner().getWindow(id)) return
       const captured = captureWindowGeometry(native, displays(), primary(), geometry)
+      const continuingRestore = awaitingUserGeometry
+      if (
+        restoredTarget &&
+        continuingRestore &&
+        (sameFrame(captured, restoredTarget) ||
+          (Date.now() < displayFallbackUntil && !userGeometryGesture))
+      ) {
+        geometry = captured
+        return
+      }
+      if (continuingRestore) awaitingUserGeometry = false
       geometry = captured
+      const chromeOrigin = origin === 'initial'
+        ? (prepared.snapshot.geometryOrigin ?? 'default')
+        : 'user'
       void this._owner()
         .commitState((state) => ({
           ...state,
           session: {
             ...state.session,
             windows: state.session.windows.map((window) =>
-              window.id === id ? { ...window, geometry: captured } : window
+              window.id === id
+                ? { ...window, geometry: captured, geometryOrigin: chromeOrigin }
+                : window
             )
           }
         }))
         .catch((error) => this.report(error, id))
     }
-    const scheduleGeometry = debounce(updateGeometry, 200)
+    const scheduleGeometry = debounce(() => updateGeometry('event'), 200)
     this._geometryWriters.set(id, scheduleGeometry)
+    ;(native as unknown as NodeJS.EventEmitter).on('will-move', () => {
+      userGeometryGesture = true
+    })
+    ;(native as unknown as NodeJS.EventEmitter).on('will-resize', () => {
+      userGeometryGesture = true
+    })
     native.on('move', scheduleGeometry)
     native.on('resize', scheduleGeometry)
     // A completed manual resize must survive even if native zoom starts before the debounce.
-    native.on('resized', updateGeometry)
+    native.on('resized', () => updateGeometry('event'))
     native.on('maximize', scheduleGeometry)
     native.on('unmaximize', scheduleGeometry)
     native.on('focus', () => {
@@ -631,7 +722,7 @@ export class SessionHost {
         }))
         .catch((error) => this.report(error, id))
     })
-    updateGeometry()
+    updateGeometry('initial')
     const result = await this._owner().flush(id, this._contexts.get(id)!.contextToken)
     if (result.status !== 'persisted')
       log.warn('Window initialized with unavailable recovery storage', id)

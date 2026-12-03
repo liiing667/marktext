@@ -52,6 +52,19 @@ export interface IRenderCursor {
     block?: Content;
 }
 
+/**
+ * A word captured for a spell-check context menu. `revision` is the document
+ * revision at capture time; when set, a later replacement only applies if the
+ * document has not changed since the menu opened.
+ */
+export interface IWordRange {
+    readonly path: Readonly<TBlockPath>;
+    readonly start: number;
+    readonly end: number;
+    readonly word: string;
+    readonly revision?: number;
+}
+
 /** Offsets count UTF-16 code units in the source string at path. */
 export interface ISelectionEndpoint {
     readonly path: Readonly<TBlockPath>;

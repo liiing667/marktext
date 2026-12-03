@@ -132,6 +132,11 @@ import { beforeImageDrop } from '@/services/imageDrop'
 import Printer from '@/services/printService'
 import { SpellcheckerLanguageCommand } from '@/commands'
 import { SpellChecker } from '@/spellchecker'
+import { SpellingContextMenuTracker } from '@/spellchecker/contextMenu'
+import type {
+  SpellingContextMenuOpenedPayload,
+  SpellingReplacementPayload
+} from '@shared/types/ipc'
 import { isMac, animatedScrollTo } from '@/util'
 import { moveImageToFolder, uploadImage } from '@/util/fileSystem'
 import { guessClipboardFilePath, copyImageToClipboard, readImagePng, clipboardImagePath } from '@/util/clipboard'
@@ -282,6 +287,7 @@ const rowInput = ref<InputNumberInstance | null>(null)
 let printer: Printer | null = null
 let spellchecker: SpellChecker | null = null
 let switchLanguageCommand: SpellcheckerLanguageCommand | null = null
+const spellingContextMenu = new SpellingContextMenuTracker()
 // The engine has no `scroll` event; we listen on the scroll container directly.
 let scrollHandler: ((e: Event) => void) | null = null
 
@@ -971,11 +977,39 @@ const openSpellcheckerLanguageCommand = () => {
   }
 }
 
+const captureSpellingContextMenu = (payload: unknown) => {
+  const currentEditor = editor.value
+  if (!currentEditor || sourceCode.value) return
+  spellingContextMenu.capture(currentEditor, payload as SpellingContextMenuOpenedPayload)
+}
+
+// The DOM event fires before main's native context-menu event. Capturing here
+// covers a suggestion click that arrives before the IPC session does; the
+// session payload then binds this snapshot to its menu token.
+const handleEditorContextMenu = (event: MouseEvent) => {
+  const muya = editor.value
+  if (!muya || sourceCode.value || currentFile.value?.readOnly) return
+  if (!(event.target instanceof Node) || !muya.domNode.contains(event.target)) return
+  spellingContextMenu.capture(muya, { x: event.clientX, y: event.clientY })
+}
+
+const invalidateSpellingContextMenu = () => {
+  spellingContextMenu.invalidate()
+}
+
 const replaceMisspelling = (payload: unknown) => {
-  const { word, replacement } = payload as { word: string; replacement: string }
-  if (editor.value) {
-    editor.value.replaceCurrentWordInlineUnsafe(word, replacement)
+  const data = payload as Partial<SpellingReplacementPayload> | null | undefined
+  const currentEditor = editor.value
+  if (
+    !currentEditor ||
+    sourceCode.value ||
+    !data ||
+    typeof data.word !== 'string' ||
+    typeof data.replacement !== 'string'
+  ) {
+    return
   }
+  spellingContextMenu.replace(currentEditor, data as SpellingReplacementPayload)
 }
 
 const handleUndo = () => {
@@ -1864,6 +1898,8 @@ onMounted(() => {
     }
   )
   document.addEventListener('selectionchange', readingSelectionChanged)
+  muya.domNode.addEventListener('contextmenu', handleEditorContextMenu)
+  window.addEventListener('blur', invalidateSpellingContextMenu)
   registerDocumentView((value) => muya.setReadOnly(value))
   // The first document's content is set via constructor options, so no
   // `file-loaded` / `setMarkdownToEditor` runs for it — seed its TOC here.
@@ -1924,6 +1960,7 @@ onMounted(() => {
   bus.on('show-command-palette', handleModalOpening)
   bus.on('switch-spellchecker-language', switchSpellcheckLanguage)
   bus.on('open-command-spellchecker-switch-language', openSpellcheckerLanguageCommand)
+  bus.on('spelling-context-menu-opened', captureSpellingContextMenu)
   bus.on('replace-misspelling', replaceMisspelling)
 
   // Engine json-change emits operations; the desktop pipeline consumes a derived document snapshot.
@@ -2064,6 +2101,8 @@ onBeforeUnmount(() => {
   releaseViewState?.()
   registerDocumentView(null)
   document.removeEventListener('selectionchange', readingSelectionChanged)
+  window.removeEventListener('blur', invalidateSpellingContextMenu)
+  editor.value?.domNode.removeEventListener('contextmenu', handleEditorContextMenu)
   bus.off('file-loaded', setMarkdownToEditor)
   bus.off('invalidate-image-cache', handleInvalidateImageCache)
   bus.off('undo', handleUndo)
@@ -2097,6 +2136,7 @@ onBeforeUnmount(() => {
   bus.off('show-command-palette', handleModalOpening)
   bus.off('switch-spellchecker-language', switchSpellcheckLanguage)
   bus.off('open-command-spellchecker-switch-language', openSpellcheckerLanguageCommand)
+  bus.off('spelling-context-menu-opened', captureSpellingContextMenu)
   bus.off('replace-misspelling', replaceMisspelling)
   bus.off('language-changed', handleLanguageChanged)
 

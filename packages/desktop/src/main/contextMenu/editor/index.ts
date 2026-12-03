@@ -52,6 +52,9 @@ const getContextItems = (): MenuItemConstructorOptions[] => [
   getPasteAsPlainText()
 ]
 
+// Monotonic across windows; menu sessions are per-popup and never reused.
+let spellingMenuToken = 0
+
 const isInsideEditor = (params: ContextMenuParams): boolean => {
   const { isEditable, editFlags, inputFieldType } = params
   // WORKAROUND for Electron#32102: `params.spellcheckEnabled` is always false. Try to detect the editor container via other information.
@@ -79,7 +82,9 @@ export const showEditorContextMenu = (
   if (isInsideEditor(params) && !hasImageContents) {
     const hasText = selectionText.trim().length > 0
     const canCopy = hasText && editFlags.canCut && editFlags.canCopy
-    const isMisspelled = isEditable && !!selectionText && !!misspelledWord
+    // Chromium reports the misspelled word under the pointer even when no text
+    // is selected, so do not require `selectionText` here.
+    const isMisspelled = isEditable && !!misspelledWord
 
     const menu = new Menu()
     if (isOsx && hasText) {
@@ -88,10 +93,19 @@ export const showEditorContextMenu = (
     }
 
     if (isSpellcheckerEnabled) {
+      const token = ++spellingMenuToken
+      const opened: { token: number; word?: string; x: number; y: number } = {
+        token,
+        x: params.x,
+        y: params.y
+      }
+      if (misspelledWord !== undefined) opened.word = misspelledWord
+      win.webContents?.send?.('mt::spelling-context-menu-opened', opened)
       const spellingSubmenu = spellcheckMenuBuilder(
         isMisspelled,
         misspelledWord,
-        dictionarySuggestions
+        dictionarySuggestions,
+        token
       )
       menu.append(
         new MenuItem({

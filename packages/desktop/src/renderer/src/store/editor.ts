@@ -1470,6 +1470,9 @@ export const useEditorStore = defineStore('editor', {
       window.electron.ipcRenderer.on('mt::spelling-replace-misspelling', (_, info) => {
         bus.emit('replace-misspelling', info)
       })
+      window.electron.ipcRenderer.on('mt::spelling-context-menu-opened', (_, info) => {
+        bus.emit('spelling-context-menu-opened', info)
+      })
       window.electron.ipcRenderer.on('mt::spelling-show-switch-language', () => {
         bus.emit('open-command-spellchecker-switch-language')
       })

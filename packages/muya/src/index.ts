@@ -16,6 +16,7 @@ export type {
     ITableRectSelectionState,
     ITextSelection,
     ITextSelectionState,
+    IWordRange,
     TSelection,
     TSelectionState,
 } from './selection/types';

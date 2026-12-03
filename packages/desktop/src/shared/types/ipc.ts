@@ -29,6 +29,23 @@ export interface RecentDocument {
   isDirectory: boolean
 }
 
+/** Sent to the renderer before a spell-check context menu is shown so the
+ *  selected word range can be captured while the menu is still open. */
+export interface SpellingContextMenuOpenedPayload {
+  token?: number
+  word?: string
+  x: number
+  y: number
+}
+
+/** A picked suggestion. `token` identifies the menu session whose range may
+ *  be modified; the renderer rejects suggestions from an older session. */
+export interface SpellingReplacementPayload {
+  word: string
+  replacement: string
+  token?: number
+}
+
 export type SaveDocumentResult =
   | { status: 'saved'; pathname: string; filename: string; savedMarkdown: string }
   | { status: 'canceled' | 'failed' }
@@ -251,7 +268,8 @@ export interface IpcMainEventChannels extends StateIpcMainEvents {
   'mt::show-command-palette': []
   'mt::show-export-dialog': [type: ExportType]
   'mt::show-notification': [payload: unknown]
-  'mt::spelling-replace-misspelling': [payload: unknown]
+  'mt::spelling-context-menu-opened': [payload: SpellingContextMenuOpenedPayload]
+  'mt::spelling-replace-misspelling': [payload: SpellingReplacementPayload]
   'mt::spelling-show-switch-language': []
   'mt::switch-tab-by-file_path': [filePath: string, options?: TabOptions]
   'mt::switch-tab-by-index': [index: number]

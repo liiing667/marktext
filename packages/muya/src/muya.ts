@@ -5,7 +5,7 @@ import type { Listener, TEventListener } from './event/types';
 import type { ILocale } from './i18n/types';
 import type { IReplaceOption, ISearchOption } from './search/types';
 import type { IIndexCursor } from './selection/offsetCursor';
-import type { TSelectionState } from './selection/types';
+import type { IWordRange, TSelectionState } from './selection/types';
 import type { ITocItem } from './state/getTOC';
 import type { IBulletListState, IOrderListState, ITableState, ITaskListState, TState } from './state/types';
 import type { IMuyaOptions, Nullable } from './types';
@@ -26,13 +26,14 @@ import EventCenter from './event/index';
 import I18n from './i18n/index';
 import { selectedReadingText } from './inline/readingText';
 
+import { offsetAtPoint } from './selection/dom';
 import {
     injectSentinels,
     injectStateSentinels,
     locateSentinelOffsets,
     resolveSentinelCursor,
 } from './selection/offsetCursor';
-import { createTextSelectionState } from './selection/state';
+import { contentPath, createTextSelectionState, resolveContent } from './selection/state';
 import { SelectionType } from './selection/types';
 import { atxHeadingBody, atxHeadingBodyRange } from './state/headings';
 import { isAnyListState, isAtxHeadingState, isCodeBlockState, isSetextHeadingState, markdownListMarker } from './state/types';
@@ -43,6 +44,7 @@ import { getBlock } from './utils/dom';
 import { GITHUB_ALERT_TYPES, githubAlertBlockType, githubAlertMarker } from './utils/githubAlerts';
 import { imageToMarkdown } from './utils/image';
 import { toListDelimiter } from './utils/listMarker';
+import { extractWord } from './utils/word';
 import './assets/styles/blockSyntax.css';
 import './assets/styles/index.css';
 import './assets/styles/inlineSyntax.css';
@@ -298,9 +300,13 @@ export class Muya {
         this.editor.transactions.flush();
     }
 
-    /** Group synchronous Block commands into one completed edit transaction. */
-    transact<T>(command: () => T): T {
-        return this.editor.transact(command, true);
+    /**
+     * Group synchronous Block commands into one completed edit transaction.
+     * `recordSelection` overrides the selection stored for undo; pass it when
+     * the command edits a captured range instead of the live cursor.
+     */
+    transact<T>(command: () => T, recordSelection?: Nullable<TSelectionState>): T {
+        return this.editor.transact(command, true, recordSelection);
     }
 
     /** The conversion must activate its result so selection endpoints can be mapped in the same transaction. */
@@ -647,18 +653,189 @@ export class Muya {
         return leaf?.parent?.blockName === 'atx-heading' ? atxHeadingBodyRange(leaf.text) : null;
     }
 
+    getDocumentRevision(): number {
+        return this.editor.jsonState.revision;
+    }
+
+    private _captureWordInBlock(block: Content, offset: number, expectedWord?: string): IWordRange | null {
+        let wordInfo: ReturnType<typeof extractWord> = null;
+        if (expectedWord) {
+            // Electron knows the misspelled word; the point/anchor may be a
+            // character off. Find the occurrence nearest the captured offset.
+            let index = block.text.indexOf(expectedWord);
+            let best = -1;
+            while (index >= 0) {
+                const info = extractWord(block.text, index);
+                if (info?.word === expectedWord) {
+                    if (best < 0 || Math.abs(info.left - offset) < Math.abs(best - offset))
+                        best = info.left;
+                    if (offset >= info.left && offset <= info.right) {
+                        best = info.left;
+                        break;
+                    }
+                }
+                index = block.text.indexOf(expectedWord, index + 1);
+            }
+            if (best >= 0)
+                wordInfo = extractWord(block.text, best);
+        }
+        else {
+            wordInfo = extractWord(block.text, offset);
+        }
+
+        if (wordInfo == null || (expectedWord && wordInfo.word !== expectedWord))
+            return null;
+
+        return {
+            path: contentPath(block),
+            start: wordInfo.left,
+            end: wordInfo.right,
+            word: wordInfo.word,
+            revision: this.getDocumentRevision(),
+        };
+    }
+
     /**
-     * Replace only when the word at the cursor still matches `word`, then move
-     * the cursor after the replacement. Returns whether it was applied.
+     * Capture the word a spell-check context menu opened on. `x`/`y` are the
+     * Electron context-menu coordinates; when they are unavailable (for
+     * example a keyboard-opened menu) the live selection/caret is used.
+     * `expectedWord` lets the caller prefer the word Chromium reported when
+     * the coordinate lands a character off.
+     */
+    captureSpellingWord(x?: number, y?: number, expectedWord?: string): IWordRange | null {
+        // Commit same-frame typing before reading the revision, otherwise the
+        // pending edit flushes while the native menu is open and invalidates a
+        // perfectly valid snapshot.
+        this.flush();
+
+        if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+            const point = offsetAtPoint(document, x, y);
+            if (point && this.isBlockInDocument(point.block)) {
+                const word = this._captureWordInBlock(point.block, point.offset, expectedWord);
+                if (word)
+                    return word;
+            }
+        }
+
+        const selection = this.editor.selection.getTextSelection();
+        if (selection?.isSelectionInSameBlock) {
+            const block = selection.anchor.block;
+            const offset = Math.min(selection.anchor.offset, selection.focus.offset);
+            const word = this._captureWordInBlock(block, offset, expectedWord);
+            if (word)
+                return word;
+        }
+
+        const block = this.editor.activeContentBlock;
+        const cursor = block?.getCursor();
+        if (block && cursor) {
+            const word = this._captureWordInBlock(block, cursor.start.offset, expectedWord);
+            if (word)
+                return word;
+        }
+
+        return null;
+    }
+
+    /**
+     * Replace a range captured when a spell-check menu opened. The block is
+     * resolved through its path and both the word and the document revision
+     * are re-checked, so an undo, document rebuild or stale menu cannot modify
+     * a different range. The edit commits synchronously so a following save
+     * reads the replacement that is already visible.
+     */
+    replaceWordRangeUnsafe(range: IWordRange, replacement: string): boolean {
+        if (!this.canMutate)
+            return false;
+
+        // Compare against the committed document, not a same-frame pending edit.
+        this.flush();
+        if (range.revision !== undefined && range.revision !== this.getDocumentRevision())
+            return false;
+
+        const block = resolveContent(this, range.path);
+        if (!block)
+            return false;
+        if (block.text.slice(range.start, range.end) !== range.word)
+            return false;
+
+        const rangeSelection: TSelectionState = {
+            kind: SelectionType.TEXT,
+            anchor: { path: range.path, offset: range.start },
+            focus: { path: range.path, offset: range.end },
+        };
+        let applied = false;
+        this.transact(() => {
+            applied = block.replaceWordRangeInlineUnsafe(range.start, range.end, range.word, replacement);
+        }, rangeSelection);
+
+        return applied;
+    }
+
+    /**
+     * Replace the word under the current DOM selection, regardless of which
+     * block the editor considers active. Used as the fallback for spell-check
+     * clicks that arrive without a captured range.
+     */
+    replaceSelectionWordInlineUnsafe(word: string, replacement: string): boolean {
+        if (!this.canMutate)
+            return false;
+
+        const selection = this.editor.selection.getTextSelection();
+        if (!selection?.isSelectionInSameBlock)
+            return false;
+
+        const block = selection.anchor.block;
+        const cursor = block.getCursor();
+        const wordInfo = cursor ? extractWord(block.text, cursor.start.offset) : null;
+        if (!wordInfo || wordInfo.word !== word)
+            return false;
+
+        let applied = false;
+        this.transact(() => {
+            applied = block.replaceCurrentWordInlineUnsafe(word, replacement);
+        });
+
+        return applied;
+    }
+
+    /**
+     * Replace only when the word at the active block's cursor still matches
+     * `word`, then move the cursor after the replacement. When no active block
+     * remains, a focused editor may still supply the word from its live
+     * selection (right click does not activate a block).
      */
     replaceCurrentWordInlineUnsafe(word: string, replacement: string): boolean {
         if (!this.canMutate)
             return false;
-        const block = this.editor.activeContentBlock;
-        if (!block)
+
+        const selection = this.editor.selection.getTextSelection();
+        if (selection && !selection.isSelectionInSameBlock)
             return false;
 
-        return block.replaceCurrentWordInlineUnsafe(word, replacement);
+        let block = this.editor.activeContentBlock;
+        if (block && !block.getCursor())
+            block = selection?.anchor.block ?? null;
+        if (!block) {
+            // A right click may select the word without activating its block.
+            // Only trust the live selection while the editor actually owns
+            // focus so programmatic calls still require an active block.
+            if (!this.hasFocus() || !selection)
+                return false;
+            block = selection.anchor.block;
+        }
+        const targetBlock = block;
+        const cursor = targetBlock.getCursor();
+        const wordInfo = cursor ? extractWord(targetBlock.text, cursor.start.offset) : null;
+        if (!wordInfo || wordInfo.word !== word)
+            return false;
+
+        let applied = false;
+        this.transact(() => {
+            applied = targetBlock.replaceCurrentWordInlineUnsafe(word, replacement);
+        });
+
+        return applied;
     }
 
     getSelection() {

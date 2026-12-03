@@ -11,11 +11,14 @@ import { t } from '../../i18n'
  * @param isMisspelled Whether a the selected word is misspelled.
  * @param misspelledWord The selected word.
  * @param wordSuggestions Suggestions for `selectedWord`.
+ * @param token Identifies the menu session that opened this word; echoed back
+ *              with the replacement so the renderer can reject stale clicks.
  */
 export default (
   isMisspelled: boolean,
   misspelledWord: string | undefined,
-  wordSuggestions: string[] | undefined
+  wordSuggestions: string[] | undefined,
+  token?: number
 ): (MenuItem | MenuItemConstructorOptions)[] => {
   const spellingSubmenu: (MenuItem | MenuItemConstructorOptions)[] = []
 
@@ -32,7 +35,7 @@ export default (
     })
   )
 
-  if (isMisspelled && misspelledWord && wordSuggestions) {
+  if (isMisspelled && misspelledWord) {
     spellingSubmenu.push({
       label: t('contextMenu.addToDictionary'),
       click(_menuItem, targetWindow) {
@@ -47,19 +50,21 @@ export default (
       }
     })
 
-    if (wordSuggestions.length > 0) {
+    if (wordSuggestions && wordSuggestions.length > 0) {
       spellingSubmenu.push(SEPARATOR)
       for (const word of wordSuggestions) {
         spellingSubmenu.push({
           label: word,
           click(_menuItem, targetWindow) {
             if (targetWindow) {
+              const payload: { word: string; replacement: string; token?: number } = {
+                word: misspelledWord,
+                replacement: word
+              }
+              if (token !== undefined) payload.token = token
               ;(targetWindow as BrowserWindow).webContents.send(
                 'mt::spelling-replace-misspelling',
-                {
-                  word: misspelledWord,
-                  replacement: word
-                }
+                payload
               )
             }
           }

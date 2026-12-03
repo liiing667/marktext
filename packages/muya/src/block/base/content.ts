@@ -22,13 +22,11 @@ import {
     isMouseEvent,
 } from '../../utils';
 import { editTab } from '../../utils/tab';
+import { extractWord } from '../../utils/word';
 import { isFoldableHeading } from '../commonMark/atxHeading/foldSection';
 import { revealBlock } from '../folding';
 
-// Word boundary regexes derived from VSCode's wordHelper. Used by `extractWord`
-// to find the word at the cursor for spell-check replacement.
-const WORD_SEPARATORS = /[`~!@#$%^&*()\-=+[{\]}\\|;:'",.<>/?\s]/g;
-const WORD_DEFINITION = /-?\d*\.\d\w*|[^`~!@#$%^&*()\-=+[{\]}\\|;:'",.<>/?\s]+/g;
+export { extractWord };
 
 // Leave macOS Cmd+Up/Down to the browser’s document-boundary movement (#3452).
 // The platform flag is injectable for tests.
@@ -38,70 +36,6 @@ export function isDocumentBoundaryArrow(event: KeyboardEvent, osx: boolean = isO
         && !event.ctrlKey
         && !event.altKey
         && (event.key === EVENT_KEYS.ArrowUp || event.key === EVENT_KEYS.ArrowDown);
-}
-
-/**
- * Extract the word at the given offset from the text.
- *
- * @param text The line text.
- * @param offset Normalized cursor offset (e.g. `ab|c def` -> 2).
- * @returns The matched word with its `left`/`right` offsets, or null when the
- * cursor is not inside a word.
- */
-function extractWord(
-    text: string,
-    offset: number,
-): { left: number; right: number; word: string } | null {
-    if (!text || text.length === 0) {
-        return null;
-    }
-    else if (offset < 0) {
-        offset = 0;
-    }
-    else if (offset >= text.length) {
-        offset = text.length - 1;
-    }
-
-    WORD_DEFINITION.lastIndex = text.lastIndexOf(' ', offset - 1) + 1;
-    let match: RegExpExecArray | null = null;
-    let left = -1;
-    // eslint-disable-next-line no-cond-assign
-    while ((match = WORD_DEFINITION.exec(text))) {
-        if (match && match.index <= offset) {
-            if (WORD_DEFINITION.lastIndex > offset)
-                left = match.index;
-        }
-        else {
-            break;
-        }
-    }
-    WORD_DEFINITION.lastIndex = 0;
-
-    // Cursor is between two word separators (e.g. `*|*` or ` |*`).
-    if (left <= -1)
-        return null;
-
-    WORD_SEPARATORS.lastIndex = offset;
-    match = WORD_SEPARATORS.exec(text);
-    let right = -1;
-    if (match)
-        right = match.index;
-
-    WORD_SEPARATORS.lastIndex = 0;
-
-    if (right < 0) {
-        return {
-            left,
-            right: text.length,
-            word: text.slice(left),
-        };
-    }
-
-    return {
-        left,
-        right,
-        word: text.slice(left, right),
-    };
 }
 
 /**
@@ -847,20 +781,18 @@ class Content extends TreeNode {
         this.setCursor(edit.anchor, edit.focus, true);
     }
 
-    // Replace only if the word at the cursor still matches `word`; return whether it was applied.
-    // The caller must select the whole word for spell-check replacement.
-    replaceCurrentWordInlineUnsafe(word: string, replacement: string): boolean {
-        const cursor = this.getCursor();
-        if (cursor == null)
-            return false;
-
+    /**
+     * Replace `[left, right)` only while it still contains `word`; the range
+     * may be stale after an undo or a document rebuild. Returns whether the
+     * replacement was applied.
+     */
+    replaceWordRangeInlineUnsafe(left: number, right: number, word: string, replacement: string): boolean {
         const { text } = this;
-        const wordInfo = extractWord(text, cursor.start.offset);
-        if (wordInfo == null)
+        if (typeof replacement !== 'string')
             return false;
-
-        const { left, right, word: selectedWord } = wordInfo;
-        if (selectedWord !== word)
+        if (!Number.isInteger(left) || !Number.isInteger(right) || left < 0 || right < left || right > text.length)
+            return false;
+        if (text.slice(left, right) !== word)
             return false;
 
         this.text = text.substring(0, left) + replacement + text.substring(right);
@@ -869,6 +801,20 @@ class Content extends TreeNode {
         this.setCursor(offset, offset, true);
 
         return true;
+    }
+
+    // Replace only if the word at the cursor still matches `word`. The caller
+    // must have the caret somewhere inside the word for spell-check replacement.
+    replaceCurrentWordInlineUnsafe(word: string, replacement: string): boolean {
+        const cursor = this.getCursor();
+        if (cursor == null)
+            return false;
+
+        const wordInfo = extractWord(this.text, cursor.start.offset);
+        if (wordInfo == null)
+            return false;
+
+        return this.replaceWordRangeInlineUnsafe(wordInfo.left, wordInfo.right, word, replacement);
     }
 
     keydownHandler = (event: Event) => {

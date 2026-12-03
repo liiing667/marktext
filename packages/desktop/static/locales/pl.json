@@ -941,7 +941,8 @@
     "unsafeFileTitle": "Potencjalnie niebezpieczny plik",
     "unsafeFileMessage": "Ten link otwiera plik, który może uruchomić kod",
     "unsafeFileDetail": "„{name}” jest plikiem wykonywalnym lub skryptem. Jego otwarcie może uruchomić programy na Twoim komputerze. Kontynuuj tylko wtedy, gdy ufasz temu dokumentowi.",
-    "openAnyway": "Otwórz mimo to"
+    "openAnyway": "Otwórz mimo to",
+    "openFileFailed": "Nie można otworzyć pliku „{filename}”"
   },
   "error": {
     "configSchemaViolation": "Naruszenie schematu konfiguracji",

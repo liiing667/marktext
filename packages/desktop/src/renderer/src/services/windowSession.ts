@@ -309,6 +309,17 @@ class WindowSession {
         type: 'warning',
         message: initialized.startupWarning
       })
+    if (!preserve && initialized.startupFailedPaths?.length) {
+      // Cold-start targets that failed to load never became tabs; surface each
+      // one so the blank fallback window is not mistaken for a lost document.
+      for (const pathname of initialized.startupFailedPaths) {
+        notice.notify({
+          title: t('dialog.openFileFailed', { filename: window.path.basename(pathname) }),
+          type: 'error',
+          message: pathname
+        })
+      }
+    }
     if (initialized.persistenceAvailable === false)
       this._failure(new Error('Recovery storage unavailable'))
     this._schedule()

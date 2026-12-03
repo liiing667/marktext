@@ -941,7 +941,8 @@
     "unsafeFileTitle": "File potenzialmente non sicuro",
     "unsafeFileMessage": "Questo link apre un file che può eseguire codice",
     "unsafeFileDetail": "\"{name}\" è un programma eseguibile o uno script. Se lo si apre può essere eseguito sul PC. Continuare solo se lo si considera attendibile!",
-    "openAnyway": "Aprilo in ogni caso!"
+    "openAnyway": "Aprilo in ogni caso!",
+    "openFileFailed": "Impossibile aprire \"{filename}\""
   },
   "error": {
     "configSchemaViolation": "Violazione dello schema di configurazione",

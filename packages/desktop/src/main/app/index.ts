@@ -47,6 +47,9 @@ class App {
   private _windowManager: WindowManager
   private _themeListenerRegistered: boolean
   private _initialArgumentsConsumed = false
+  // External requests arriving before the startup window is registered must
+  // join the startup window instead of racing it into a second window.
+  private _startupWindowCreated = false
 
   constructor(accessor: Accessor, args: Partial<CliArgs>) {
     this._accessor = accessor
@@ -92,12 +95,19 @@ class App {
         }
       }
 
-      if (args['--new-window']) {
+      if (args['--new-window'] && this._startupWindowCreated) {
         this._openPathList(buf, true)
         return
       }
 
       _openFilesCache.push(...buf)
+      // Until the startup window exists, the `ready` handler owns the cache
+      // and drains it into the first window. Opening now would create a
+      // duplicate window for the same launch and strand tabs across windows.
+      if (!this._startupWindowCreated) {
+        return
+      }
+
       if (_openFilesCache.length) {
         this._openFilesToOpen()
       } else {
@@ -317,6 +327,14 @@ class App {
       const host = this._accessor.sessionHost
       const paths = _openFilesCache.splice(0)
       void host.start(paths, prepared => this._createEditorWindow(null, [], [], {}, {}, prepared), args['--new-window'] === true)
+        .then(() => {
+          this._startupWindowCreated = true
+          // External launches that raced the cold start accumulated behind the
+          // startup cache; route them as tabs of the now-registered window.
+          if (this._openFilesCache.length) {
+            this._openFilesToOpen()
+          }
+        })
         .catch(error => host.report(error))
     }
 
@@ -352,7 +370,7 @@ class App {
     if (info) {
       this._openFilesCache.push(info as PathInfo)
 
-      if (app.isReady()) {
+      if (app.isReady() && this._startupWindowCreated) {
         // It might come more files
         if (this._openFilesTimer) {
           clearTimeout(this._openFilesTimer)

@@ -13,6 +13,7 @@ import type { TabOptions } from '@shared/types/files'
 import { ProjectRoots, resolveExistingPath } from './projectRoots'
 import { randomUUID } from 'node:crypto'
 import type { PreparedSessionWindow } from '@shared/types/applicationState'
+import { t } from '../i18n'
 
 export interface FileOpenOptions extends TabOptions {
   allowMissing?: boolean
@@ -227,7 +228,20 @@ class EditorWindow extends BaseWindow {
     if (this.lifecycle === WindowLifecycle.QUITTED) return
     const host = this._accessor.sessionHost
     void host.openFile(this, filePath, options, selected)
-      .catch(error => host.report(error, this.sessionStateId))
+      .catch((error: unknown) => {
+        // The host adds a document only after the file is read, so a failed
+        // open leaves every existing tab and its unsaved content untouched.
+        log.error(`Failed to open file "${filePath}":`, error)
+        const win = this.browserWindow
+        if (win && !win.isDestroyed()) {
+          const message = error instanceof Error ? error.message : String(error)
+          win.webContents.send('mt::show-notification', {
+            title: t('dialog.openFileFailed', { filename: path.basename(filePath) }),
+            type: 'error',
+            message
+          })
+        }
+      })
   }
 
   removeRoot(key: string): Promise<boolean> {

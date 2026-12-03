@@ -71,6 +71,7 @@ export class SessionHost {
   private readonly _editors = new Map<string, EditorWindow>()
   private readonly _contexts = new Map<string, RuntimeWindowContext>()
   private readonly _statuses = new Map<string, PreparedSessionWindow['statuses']>()
+  private readonly _startupFailedPaths = new Map<string, string[]>()
   private readonly _waiting = new Map<string, PendingCheckpoint>()
   // A renderer becomes ready only after applying initialization; reloads and crashes clear it.
   private readonly _readyRenderers = new Set<string>()
@@ -120,6 +121,7 @@ export class SessionHost {
         this._contexts.delete(id)
         this._readyRenderers.delete(id)
         this._statuses.delete(id)
+        this._startupFailedPaths.delete(id)
         this._geometryWriters.get(id)?.cancel()
         this._geometryWriters.delete(id)
         this._windowOperations.delete(id)
@@ -473,6 +475,7 @@ export class SessionHost {
     }
     const snapshot = this._blankWindow()
     const contents: RegisteredDocumentContent[] = []
+    const failedPaths: string[] = []
     for (const pathname of files) {
       try {
         const loaded = await this._readDocument(pathname, options[pathname])
@@ -489,6 +492,7 @@ export class SessionHost {
         contents.push(loaded.content)
       } catch (error) {
         log.warn(error)
+        if (!failedPaths.includes(pathname)) failedPaths.push(pathname)
       }
     }
     for (const text of markdown) {
@@ -508,7 +512,8 @@ export class SessionHost {
       restoreGeometry: false,
       statuses: [],
       openable: true,
-      rememberPaths: files
+      rememberPaths: files,
+      failedPaths
     }
   }
 
@@ -523,6 +528,7 @@ export class SessionHost {
       this._accessor.preferences.getAll()
     )
     const prepared = await this._preparePlan(plan, [])
+    const failedPaths = [...(prepared.failedPaths ?? [])]
     const readOnlyOverrides = new Map<string, boolean>()
     for (const [pathname, optionsForFile] of Object.entries(options)) {
       if (optionsForFile.readOnly !== undefined)
@@ -557,9 +563,11 @@ export class SessionHost {
         prepared.snapshot.activeDocumentId = loaded.document.id
       } catch (error) {
         log.warn(error)
+        if (!failedPaths.includes(pathname)) failedPaths.push(pathname)
       }
     }
     prepared.rememberPaths = [...workspace.roots.map((root) => root.location.path), ...files]
+    prepared.failedPaths = failedPaths
     return prepared
   }
 
@@ -568,6 +576,7 @@ export class SessionHost {
     const context = await this._owner().attachWindow(prepared.snapshot, prepared.contents)
     this._contexts.set(id, context)
     this._statuses.set(id, prepared.statuses)
+    if (prepared.failedPaths?.length) this._startupFailedPaths.set(id, [...prepared.failedPaths])
   }
 
   registerEditor(editor: EditorWindow): void {
@@ -653,6 +662,7 @@ export class SessionHost {
       preferences: this._accessor.preferences.getAll(),
       projectRoots: editor.projectRoots.snapshot(),
       documentStatuses: this._statuses.get(id),
+      startupFailedPaths: this._startupFailedPaths.get(id),
       persistenceAvailable: result.status === 'persisted',
       startupWarning: this._startupWarning
     }

@@ -281,6 +281,9 @@ export interface WindowInitialization {
   persistenceAvailable?: boolean
   startupWarning?: string
   documentStatuses?: Array<{ documentId: string; diskMissing: boolean; diskConflict: boolean }>
+  // Explicit startup targets that failed to load; the renderer warns without
+  // turning them into blank tabs.
+  startupFailedPaths?: string[]
 }
 
 /** Native document registration delivered before the renderer can edit or checkpoint it. */
@@ -401,4 +404,7 @@ export interface PreparedSessionWindow {
   openable: boolean
   // Explicit user targets added to native recent items; restoration does not add entries.
   rememberPaths?: string[]
+  // Explicit targets that could not be read, surfaced to the renderer instead
+  // of silently leaving an untitled blank tab.
+  failedPaths?: string[]
 }

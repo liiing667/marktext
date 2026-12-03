@@ -941,7 +941,8 @@
     "unsafeFileTitle": "安全でない可能性のあるファイル",
     "unsafeFileMessage": "このリンクはコードを実行できるファイルを開きます",
     "unsafeFileDetail": "「{name}」は実行可能ファイルまたはスクリプトファイルです。開くとコンピューター上でプログラムが実行される可能性があります。この文書を信頼できる場合のみ続行してください。",
-    "openAnyway": "それでも開く"
+    "openAnyway": "それでも開く",
+    "openFileFailed": "「{filename}」を開けません"
   },
   "error": {
     "configSchemaViolation": "設定スキーマ違反",

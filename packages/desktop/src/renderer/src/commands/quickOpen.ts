@@ -7,7 +7,9 @@ import notice from '@/services/notification'
 import { t } from '../i18n'
 import type { RecentDocument } from '@shared/types/ipc'
 
-const SPECIAL_CHARS = /[\[\]\\^$.\|\?\*\+\(\)\/]{1}/g // eslint-disable-line no-useless-escape
+const SPECIAL_CHARS = /[\[\]\\^$.\|\?\*\+\(\)\{\}\/]{1}/g // eslint-disable-line no-useless-escape
+// Keep query characters literal in ripgrep's glob syntax; `*` stays a wildcard.
+const GLOB_SPECIAL_CHARS = /[{}[\]?\\]/g
 const PATH_SEPARATOR = /[\\/]/
 
 interface QuickOpenSubcommand {
@@ -18,9 +20,18 @@ interface QuickOpenSubcommand {
   removable?: boolean
 }
 
+interface RootInfo {
+  pathname: string
+  key?: string
+  status?: string
+  watchToken?: string
+}
+
 interface FolderState {
   projectTree: { pathname: string } | null
-  availableRoots?: { pathname: string }[]
+  availableRoots?: RootInfo[]
+  roots?: RootInfo[]
+  treeVersion?: number
   FILE_LABEL?: (pathname: string) => string
 }
 type RootState = { editor: EditorState; project: FolderState; [key: string]: unknown }
@@ -62,26 +73,38 @@ class QuickOpenCommand {
 
   search = async(query: string): Promise<QuickOpenSubcommand[]> => {
     const sequence = ++this._sequence
+    const projectKey = this._projectKey()
     this._cancelFn?.()
     this._cancelFn = null
-    if (!query) return this.subcommands.map(item => ({ ...item, ...this._getPath(item.id) }))
+    if (!query) {
+      this._assertCurrent(sequence, projectKey)
+      this.subcommands = this._buildSubcommands()
+      return this.subcommands
+    }
     const timeout = delay(300)
     this._cancelFn = () => timeout.cancel()
-    await timeout
-    if (sequence !== this._sequence) throw new Error('')
-    const result = await this._doSearch(query)
-    if (sequence !== this._sequence) throw new Error('')
+    try {
+      await timeout
+    } catch {
+      throw new Error('')
+    }
+    this._assertCurrent(sequence, projectKey)
+    const result = await this._doSearch(query, projectKey)
+    this._assertCurrent(sequence, projectKey)
     return result
   }
 
   run = async(): Promise<void> => {
+    this._sequence++
+    this._cancelFn?.()
+    this._cancelFn = null
     const { _editorState } = this
     this.noResultsText = t('commandPalette.noRecentFiles')
     this._recentDocuments = await this._getRecentDocuments()
     this._recentPaths = new Set(this._recentDocuments.map((document) => document.pathname))
 
     if (
-      !this._roots().length &&
+      !this._rootInfos().length &&
       _editorState.tabs.length === 0 &&
       this._recentDocuments.length === 0
     ) {
@@ -118,8 +141,44 @@ class QuickOpenCommand {
     this._recentPaths.clear()
   }
 
-  _roots = (): string[] => this._folderState.availableRoots?.map(root => root.pathname)
-    ?? (this._folderState.projectTree ? [this._folderState.projectTree.pathname] : [])
+  _roots = (): string[] => this._searchRoots()
+
+  private _rootInfos = (): RootInfo[] => {
+    const { roots, availableRoots, projectTree } = this._folderState
+    if (Array.isArray(roots)) {
+      return roots.length ? roots : (projectTree ? [projectTree] : [])
+    }
+    if (Array.isArray(availableRoots)) {
+      return availableRoots.length ? availableRoots : (projectTree ? [projectTree] : [])
+    }
+    return projectTree ? [projectTree] : []
+  }
+
+  private _searchRoots = (): string[] =>
+    this._rootInfos()
+      .filter(root => !root.status || root.status === 'ready')
+      .map(root => root.pathname)
+
+  private _projectKey = (): string => {
+    const version = typeof this._folderState.treeVersion === 'number' ? this._folderState.treeVersion : ''
+    const roots = this._rootInfos().map(
+      root => `${root.pathname}|${root.key ?? ''}|${root.status ?? ''}|${root.watchToken ?? ''}`
+    )
+    return `${version}|${roots.join('|')}`
+  }
+
+  private _assertCurrent = (sequence: number, projectKey: string): void => {
+    if (sequence !== this._sequence || projectKey !== this._projectKey()) throw new Error('')
+  }
+
+  private _isPathInProject = (pathname: string): boolean => {
+    const roots = this._rootInfos()
+    return !roots.length ||
+      roots.some(root =>
+        window.fileUtils.isChildOfDirectory(root.pathname, pathname) ||
+        (!!root.key && window.fileUtils.isChildOfDirectory(root.key, pathname))
+      )
+  }
 
   private _getRecentDocuments = async(): Promise<RecentDocument[]> => {
     try {
@@ -146,20 +205,27 @@ class QuickOpenCommand {
       })
     }
 
-    this._recentDocuments.forEach((document) => push(document.pathname, true))
+    this._recentDocuments
+      .filter(document => this._isPathInProject(document.pathname))
+      .forEach((document) => push(document.pathname, true))
     this._editorState.tabs.forEach((tab) => {
-      if (tab.pathname) push(tab.pathname, this._recentPaths.has(tab.pathname))
+      if (tab.pathname && this._isPathInProject(tab.pathname)) {
+        push(tab.pathname, this._recentPaths.has(tab.pathname))
+      }
     })
 
     return items
   }
 
-  _doSearch = (query: string): QuickOpenSubcommand[] | Promise<QuickOpenSubcommand[]> => {
+  _doSearch = (
+    query: string,
+    projectKey = this._projectKey()
+  ): QuickOpenSubcommand[] | Promise<QuickOpenSubcommand[]> => {
     this._cancelFn = null
     const { _editorState } = this
     const sequence = this._sequence
-    const rootPaths = this._roots()
-    const isRootDirOpened = !!rootPaths.length
+    const hasProjectRoot = this._rootInfos().length > 0
+    const rootPaths = this._searchRoots()
     const recentGroup = t('commandPalette.recentlyOpened')
     const fileGroup = t('commandPalette.fileResults')
     const re = this._createRegex(query)
@@ -189,57 +255,118 @@ class QuickOpenCommand {
       }
     }
 
-    for (const document of this._recentDocuments) addRecentMatch(document.pathname, true)
+    this._recentDocuments
+      .filter(document => this._isPathInProject(document.pathname))
+      .forEach((document) => addRecentMatch(document.pathname, true))
 
     for (const tab of _editorState.tabs) {
-      if (tab.pathname) addRecentMatch(tab.pathname, this._recentPaths.has(tab.pathname))
+      if (tab.pathname && this._isPathInProject(tab.pathname)) {
+        addRecentMatch(tab.pathname, this._recentPaths.has(tab.pathname))
+      }
     }
 
     pathMatches.forEach(({ pathname, removable }) => push(pathname, recentGroup, removable))
 
-    if (!isRootDirOpened) {
+    if (!hasProjectRoot) {
       return items
+    }
+
+    if (!rootPaths.length) {
+      return Promise.reject(new Error(t('sideBar.search.noSearchableFolders')))
     }
 
     return new Promise<QuickOpenSubcommand[]>((resolve, reject) => {
       let canceled = false
-      const promises: Promise<void> & { cancel?: () => void } = this._directorySearcher
+      let cancelReason: 'user' | 'limit' | null = null
+      let settled = false
+      const finish = (fn: () => void): void => {
+        if (settled) return
+        settled = true
+        this._cancelFn = null
+        fn()
+      }
+      let searcher: (Promise<void> & { cancel?: () => void }) | null = null
+
+      const invalidate = (): void => {
+        if (settled) return
+        canceled = true
+        try {
+          searcher?.cancel?.()
+        } catch {
+          // The search has already stopped; settling the stale promise is enough.
+        }
+        finish(() => reject(new Error('')))
+      }
+
+      const isStale = (): boolean => sequence !== this._sequence || projectKey !== this._projectKey()
+
+      searcher = this._directorySearcher
         .search(rootPaths, '', {
           didMatch: (result: unknown) => {
-            if (canceled || sequence !== this._sequence) return
-            push(result as string, fileGroup, false)
+            if (settled || canceled) return
+            if (isStale()) {
+              invalidate()
+              return
+            }
+            const pathname = result as string
+            if (!this._isPathInProject(pathname)) return
+            push(pathname, fileGroup, false)
           },
           didSearchPaths: (numPathsFound: unknown) => {
+            if (settled || canceled) return
+            if (isStale()) {
+              invalidate()
+              return
+            }
             // Cancel when more than 30 files were found. User should specify the search query.
-            if (sequence === this._sequence && !canceled && (numPathsFound as number) > 30) {
+            if ((numPathsFound as number) > 30) {
               canceled = true
+              cancelReason = 'limit'
               notice.notify({ title: this.description, type: 'info', message: t('search.searchLimited', { count: 30 }) })
-              if (promises.cancel) {
-                promises.cancel()
-              }
+              searcher?.cancel?.()
             }
           },
 
           inclusions: this._getInclusions(query)
         })
         .then(() => {
-          if (sequence === this._sequence) this._cancelFn = null
-          resolve(items)
+          if (settled) return
+          if (sequence !== this._sequence || projectKey !== this._projectKey()) {
+            invalidate()
+            return
+          }
+          if (cancelReason === 'user') {
+            finish(() => reject(new Error('')))
+          } else {
+            finish(() => resolve(items))
+          }
         })
         .catch((error: unknown) => {
-          if (sequence !== this._sequence) { reject(new Error('')); return }
-          this._cancelFn = null
-          if (items.length) {
-            notice.notify({ title: this.description, type: 'warning', message: t('sideBar.search.partialSearch') })
-            resolve(items)
-          } else reject(error)
+          if (settled) return
+          if (sequence !== this._sequence || projectKey !== this._projectKey()) {
+            invalidate()
+            return
+          }
+          if (cancelReason === 'limit') {
+            finish(() => resolve(items))
+            return
+          }
+          finish(() => {
+            if (items.length) {
+              notice.notify({ title: this.description, type: 'warning', message: t('sideBar.search.partialSearch') })
+              resolve(items)
+            } else reject(error)
+          })
         })
 
-      this._cancelFn = () => {
-        this._cancelFn = null
-        canceled = true
-        if (promises.cancel) {
-          promises.cancel()
+      if (settled) {
+        searcher?.cancel?.()
+      } else {
+        this._cancelFn = () => {
+          this._cancelFn = null
+          canceled = true
+          cancelReason = 'user'
+          invalidate()
         }
       }
     })
@@ -255,14 +382,15 @@ class QuickOpenCommand {
     )
 
   _getInclusions = (query: string): string[] => {
+    const escapedQuery = query.replace(GLOB_SPECIAL_CHARS, (char) => `\\${char}`)
     // NOTE: This will fail on `foo.m` because we search for `foo.m.md`.
     if (window.fileUtils.hasMarkdownExtension(query)) {
-      return [`*${query}`]
+      return [`*${escapedQuery}`]
     }
 
     const inclusions: string[] = []
     for (let i = 0; i < window.fileUtils.MARKDOWN_INCLUSIONS.length; ++i) {
-      inclusions[i] = `*${query}` + window.fileUtils.MARKDOWN_INCLUSIONS[i]
+      inclusions[i] = `*${escapedQuery}` + window.fileUtils.MARKDOWN_INCLUSIONS[i]
     }
     return inclusions
   }

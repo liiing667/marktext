@@ -87,7 +87,7 @@
               class="no-results"
               role="status"
             >
-              {{ noResultsText }}
+              {{ searchErrorText || noResultsText }}
             </div>
           </transition>
         </div>
@@ -152,6 +152,8 @@ const query = ref('')
 const selectedCommandIndex = ref(-1)
 const availableCommands = ref<CommandItem[]>([])
 const searcherBusy = ref(false)
+const searchErrorText = ref('')
+let searchSequence = 0
 
 const commandCenterStore = useCommandCenterStore()
 const editorStore = useEditorStore()
@@ -186,6 +188,8 @@ onBeforeUpdate(() => {
 })
 
 const handleShow = (command?: unknown) => {
+  searchSequence++
+  searchErrorText.value = ''
   const next = ((command as CommandItem | undefined) ??
     (commandCenterStore.rootCommand as unknown as CommandItem)) as CommandItem
   currentCommand.value = next
@@ -224,9 +228,11 @@ const handleShow = (command?: unknown) => {
 }
 
 const handleDialogClose = () => {
+  searchSequence++
   selectedCommandIndex.value = -1
   query.value = ''
   availableCommands.value = []
+  searchErrorText.value = ''
   if (currentCommand.value?.unload) {
     currentCommand.value.unload()
   }
@@ -315,31 +321,44 @@ const search = (commandId: string | null = null) => {
   updateCommands()
 }
 
-watch(() => useProjectStore().roots.map(root => `${root.key}:${root.status}`).join('|'), () => {
-  if (currentCommand.value?.id === 'file.quick-open') updateCommands()
-})
+watch(
+  [
+    () => useProjectStore().roots.map(root => `${root.key}:${root.status}`).join('|'),
+    () => useProjectStore().treeVersion
+  ],
+  () => {
+    if (currentCommand.value?.id === 'file.quick-open') updateCommands()
+  },
+  { flush: 'sync' }
+)
 
 const updateCommands = () => {
+  const sequence = ++searchSequence
   const queryString = query.value.trim()
   const cmd = currentCommand.value
   if (!cmd) return
 
   // Allow to handle search result by command (e.g. quick search).
   if (cmd.search) {
+    searchErrorText.value = ''
     searcherBusy.value = true
     cmd
       .search(queryString)
       .then((result) => {
+        if (sequence !== searchSequence) return
         searcherBusy.value = false
         availableCommands.value = result || []
+        searchErrorText.value = ''
         selectedCommandIndex.value = availableCommands.value.length ? 0 : -1
       })
       .catch((error: unknown) => {
+        if (sequence !== searchSequence) return
         // The query was cancel or restarted if `message` is null.
         const err = error as { message?: string } | null | undefined
         if (err && err.message) {
           searcherBusy.value = false
           availableCommands.value = []
+          searchErrorText.value = err.message
           selectedCommandIndex.value = -1
           log.error(err)
         }
@@ -354,6 +373,7 @@ const updateCommands = () => {
       (c.description ?? '').toLowerCase().includes(queryString.toLowerCase())
     )
   }
+  searchErrorText.value = ''
   selectedCommandIndex.value = availableCommands.value.length ? 0 : -1
 }
 

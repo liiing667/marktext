@@ -186,9 +186,12 @@ class Renderer {
     output(tokens: Token[], block: IRenderBlock, cursor: IInlineCursor, readingSpans?: IReadingSpan[]) {
         const snapshot = this.environment;
         const environment = { ...snapshot, root: block.domNode || snapshot.root };
-        const session = new Renderer(() => environment, this.mounts, this.images);
-        session.reading = readingSpans !== undefined;
-        session.loadMathMap = this.loadMathMap;
+        // Rendering is synchronous, so borrow this instance with the per-block
+        // environment instead of allocating a session renderer per block.
+        const previousEnvironment = this._environment;
+        const previousReading = this.reading;
+        this._environment = () => environment;
+        this.reading = readingSpans !== undefined;
         const rendered = new Map<Token, (VNode | string)[]>();
         const childNodes = (children: readonly Token[]) => {
             const nodes: (VNode | string)[] = [];
@@ -196,13 +199,19 @@ class Renderer {
                 nodes.push(...rendered.get(token)!);
             return nodes;
         };
-        // Parents reuse completed child nodes; each output call owns its session.
-        for (const { token, exiting } of tokenEvents(tokens, token =>
-            token.type !== 'image' && token.type !== 'reference_image'
-            && (token.type !== 'html_tag' || (!isLiteralHtml(token) && token.tag !== 'ruby')))) {
-            if (!exiting)
-                continue;
-            rendered.set(token, session.renderToken({ h, cursor, block, token, childNodes }));
+        try {
+            // Parents reuse completed child nodes; each output call owns its session.
+            for (const { token, exiting } of tokenEvents(tokens, token =>
+                token.type !== 'image' && token.type !== 'reference_image'
+                && (token.type !== 'html_tag' || (!isLiteralHtml(token) && token.tag !== 'ruby')))) {
+                if (!exiting)
+                    continue;
+                rendered.set(token, this.renderToken({ h, cursor, block, token, childNodes }));
+            }
+        }
+        finally {
+            this._environment = previousEnvironment;
+            this.reading = previousReading;
         }
         const root = h('span', childNodes(tokens));
         if (readingSpans)

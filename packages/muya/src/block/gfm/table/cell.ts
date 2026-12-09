@@ -62,7 +62,7 @@ class TableBodyCell extends Parent {
         this.meta.align = value;
     }
 
-    constructor(muya: Muya, { meta }: ITableCellState) {
+    constructor(muya: Muya, { meta }: ITableCellState, deferDom = false) {
         super(muya);
         this.tagName = 'td';
         this.meta = meta;
@@ -70,7 +70,8 @@ class TableBodyCell extends Parent {
             align: meta.align,
         };
         this.classList = ['mu-table-cell'];
-        this.createDomNode();
+        if (!deferDom)
+            this.createDomNode();
     }
 
     override getState(): ITableCellState {

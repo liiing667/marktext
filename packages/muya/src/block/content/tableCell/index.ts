@@ -38,10 +38,11 @@ class TableCellContent extends Format {
         return this.closestBlock('table.cell') as Cell;
     }
 
-    constructor(muya: Muya, text: string) {
+    constructor(muya: Muya, text: string, deferDom = false) {
         super(muya, text);
         this.classList = [...this.classList, 'mu-table-cell-content'];
-        this.createDomNode();
+        if (!deferDom)
+            this.createDomNode();
     }
 
     override getAnchor() {

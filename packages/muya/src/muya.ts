@@ -226,16 +226,21 @@ export class Muya {
         domNode.setAttribute('tabindex', '0');
         domNode.setAttribute('role', isReadOnly ? 'document' : 'textbox');
         domNode.setAttribute('aria-label', this.i18n.t(isReadOnly ? 'Read-only document' : 'Document'));
-        this.editor.scrollPage?.breadthFirstTraverse((node) => {
-            if (node.isParent() && isReadOnly)
-                node.active = false;
-            if (node.isContent()) {
-                if (node.domNode?.getAttribute('contenteditable') !== contentEditable)
-                    node.domNode?.setAttribute('contenteditable', contentEditable);
-                if (isReadOnly || modeChanged)
-                    node.update({});
-            }
-        });
+        // Blocks created since the last mode change already carry the current
+        // editability and rendering, so only a read-only transition or a stale
+        // read-only tree justifies walking every block.
+        if (isReadOnly || modeChanged) {
+            this.editor.scrollPage?.breadthFirstTraverse((node) => {
+                if (node.isParent() && isReadOnly)
+                    node.active = false;
+                if (node.isContent()) {
+                    if (node.domNode?.getAttribute('contenteditable') !== contentEditable)
+                        node.domNode?.setAttribute('contenteditable', contentEditable);
+                    if (isReadOnly || modeChanged)
+                        node.update({});
+                }
+            });
+        }
         if (isReadOnly)
             prepareReadingLinks(domNode);
         this.editor.searchModule.refresh();

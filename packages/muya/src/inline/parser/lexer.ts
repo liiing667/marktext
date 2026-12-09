@@ -141,13 +141,39 @@ const ESCAPE_RULES: readonly IRegexRule[] = [
     { match: matchBacklash, consume: consumeBacklash },
 ];
 
-const INLINE_RULES: readonly IRegexRule[] = [
-    { match: matchSuperSubScript, consume: consumeSuperSubScript },
-    { match: matchFootnote, consume: consumeFootnote },
-    { match: matchAutoLinkExtension, consume: consumeAutoLinkExtension },
-    { match: matchAutoLink, consume: consumeAutoLink },
-    { match: matchTailHeader, consume: consumeTailHeader },
-];
+// First-character dispatch for the inline matcher groups. Every matcher
+// anchors at `^`, so a character outside a group's possible opener set can
+// never start a match and the group's regex calls are skipped outright.
+const CHUNK_START = 1 << 0; // inline_math_gfm/mark/inline_diff/emoji/inline_math: $ = [ { :
+const ESCAPE_START = 1 << 1; // backslash math and escapes: \
+const SUPER_SUB_START = 1 << 2; // superscript/subscript: ^ ~
+const FOOTNOTE_START = 1 << 3; // footnote identifier: [
+const AUTO_LINK_EXT_START = 1 << 4; // www/http/ftp/email autolinks
+const AUTO_LINK_START = 1 << 5; // bracketed autolink: <
+const TAIL_HEADER_START = 1 << 6; // closing ATX sequence: space tab #
+const HARD_BREAK_START = 1 << 7; // hard line break: space tab \
+const SOFT_BREAK_START = 1 << 8; // soft line break: space tab \n
+
+const INLINE_START_FLAGS: readonly number[] = (() => {
+    const table = new Array<number>(128).fill(0);
+    const mark = (chars: string, flags: number) => {
+        for (const char of chars)
+            table[char.charCodeAt(0)] |= flags;
+    };
+    mark('$=[{:', CHUNK_START);
+    mark('\\', ESCAPE_START | HARD_BREAK_START);
+    mark('^~', SUPER_SUB_START);
+    mark('[', FOOTNOTE_START);
+    mark('<', AUTO_LINK_START);
+    mark(' \t#', TAIL_HEADER_START);
+    mark(' \t', HARD_BREAK_START | SOFT_BREAK_START);
+    mark('\n', SOFT_BREAK_START);
+    // www./http(s)/ftp openers plus every character an email local part can
+    // begin with (`\w` and `.!#$%&'*+/=?^`{|}~-`).
+    mark('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_', AUTO_LINK_EXT_START);
+    mark('.!#$%&\'*+/=?^`{|}~-', AUTO_LINK_EXT_START);
+    return table;
+})();
 
 function consumeInlineSource(state: ILexState): void {
     while (state.src.length) {
@@ -157,11 +183,15 @@ function consumeInlineSource(state: ILexState): void {
             continue;
         }
 
+        const startFlags = INLINE_START_FLAGS[state.src.charCodeAt(0)] ?? 0;
+
         // Enabled square-bracket extensions own their markers before link consumption.
-        const chunk = matchChunk(state);
-        if (chunk) {
-            consumeChunk(state, chunk);
-            continue;
+        if (startFlags & CHUNK_START) {
+            const chunk = matchChunk(state);
+            if (chunk) {
+                consumeChunk(state, chunk);
+                continue;
+            }
         }
 
         const bracket = state.context.brackets.read(state.pos, state.window.end);
@@ -176,10 +206,12 @@ function consumeInlineSource(state: ILexState): void {
             continue;
         }
 
-        const escape = matchRegexRule(state, ESCAPE_RULES);
-        if (escape) {
-            escape.consume(state, escape.match);
-            continue;
+        if (startFlags & ESCAPE_START) {
+            const escape = matchRegexRule(state, ESCAPE_RULES);
+            if (escape) {
+                escape.consume(state, escape.match);
+                continue;
+            }
         }
 
         if (state.src[0] === '*' || state.src[0] === '_' || state.src[0] === '~') {
@@ -200,10 +232,44 @@ function consumeInlineSource(state: ILexState): void {
             }
         }
 
-        const inline = matchRegexRule(state, INLINE_RULES);
-        if (inline) {
-            inline.consume(state, inline.match);
-            continue;
+        if (startFlags & SUPER_SUB_START) {
+            const match = matchSuperSubScript(state);
+            if (match) {
+                consumeSuperSubScript(state, match);
+                continue;
+            }
+        }
+
+        if (startFlags & FOOTNOTE_START) {
+            const match = matchFootnote(state);
+            if (match) {
+                consumeFootnote(state, match);
+                continue;
+            }
+        }
+
+        if (startFlags & AUTO_LINK_EXT_START) {
+            const match = matchAutoLinkExtension(state);
+            if (match) {
+                consumeAutoLinkExtension(state, match);
+                continue;
+            }
+        }
+
+        if (startFlags & AUTO_LINK_START) {
+            const match = matchAutoLink(state);
+            if (match) {
+                consumeAutoLink(state, match);
+                continue;
+            }
+        }
+
+        if (startFlags & TAIL_HEADER_START) {
+            const match = matchTailHeader(state);
+            if (match) {
+                consumeTailHeader(state, match);
+                continue;
+            }
         }
 
         const html = state.src[0] === '<' ? state.context.htmlTags.read(state.context.window.local(state.pos), state.context.window.local(state.window.end)) : null;
@@ -212,16 +278,20 @@ function consumeInlineSource(state: ILexState): void {
             continue;
         }
 
-        const hardBreak = state.inlineRules.hard_line_break.exec(state.src);
-        if (hardBreak) {
-            consumeHardLineBreak(state, hardBreak);
-            continue;
+        if (startFlags & HARD_BREAK_START) {
+            const hardBreak = state.inlineRules.hard_line_break.exec(state.src);
+            if (hardBreak) {
+                consumeHardLineBreak(state, hardBreak);
+                continue;
+            }
         }
 
-        const softBreak = state.inlineRules.soft_line_break.exec(state.src);
-        if (softBreak) {
-            consumeSoftLineBreak(state, softBreak);
-            continue;
+        if (startFlags & SOFT_BREAK_START) {
+            const softBreak = state.inlineRules.soft_line_break.exec(state.src);
+            if (softBreak) {
+                consumeSoftLineBreak(state, softBreak);
+                continue;
+            }
         }
 
         if (!state.pending)

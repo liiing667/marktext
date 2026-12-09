@@ -288,6 +288,10 @@ export const usePreferencesStore = defineStore('preferences', {
         ['sourceCode', 'typewriter', 'focus'].includes(entryName)
       )
         return
+      // The source view mounts from the store's markdown; commit any pending
+      // engine edit and derived snapshot first so nothing typed in the same
+      // frame is lost in the handoff.
+      if (entryName === 'sourceCode') useEditorStore().flushActiveEditor()
       const target = this as unknown as Record<string, unknown>
       target[entryName as string] = !target[entryName as string]
     },

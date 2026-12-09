@@ -32,12 +32,13 @@ class TableRow extends Parent {
         return [...pPath, offset];
     }
 
-    constructor(muya: Muya) {
+    constructor(muya: Muya, deferDom = false) {
         super(muya);
         this.tagName = 'tr';
 
         this.classList = ['mu-table-row'];
-        this.createDomNode();
+        if (!deferDom)
+            this.createDomNode();
     }
 
     override getState(): ITableRowState {

@@ -102,6 +102,18 @@ class TreeNode implements ILinkedNode {
         this.domNode = domNode;
     }
 
+    /**
+     * Bind this block to an existing DOM element instead of creating one. Used
+     * by bulk hydration, which parses a whole subtree with one `innerHTML`
+     * assignment and then adopts the resulting nodes in document order. The
+     * caller guarantees the element matches what `createDomNode` would build.
+     */
+    adoptDomNode(domNode: HTMLElement) {
+        // eslint-disable-next-line no-restricted-syntax
+        domNode[BLOCK_DOM_PROPERTY] = this as unknown as Parent | Content;
+        this.domNode = domNode;
+    }
+
     /** Pass skipFolded for caret navigation; editing defaults to the full block tree. */
     previousContentInContext(skipFolded = false): Nullable<Content> {
         if (this.isScrollPage || !this.parent)

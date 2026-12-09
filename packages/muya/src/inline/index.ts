@@ -87,6 +87,24 @@ class InlineEngine {
             prepareReadingLinks(domNode!);
     }
 
+    /**
+     * Render inline source to an HTML string without touching the DOM. Used by
+     * bulk table hydration, which mounts many cells with a single `innerHTML`
+     * assignment; equivalent to `patch` on a detached editable block with no
+     * cursor and no search highlights.
+     */
+    renderInlineHtml(text: string, blockName: string): string {
+        this.collectReferenceDefinitions();
+        const tokens = tokenizer(text, {
+            profile: profileForBlock(blockName),
+            labels: this.labels,
+            options: this.muya.options,
+            highlights: [],
+        });
+        const block = { text, blockName, domNode: null };
+        return this.renderer.output(tokens, block, {}, undefined);
+    }
+
     collectReferenceDefinitions(): Labels {
         this._labels = this._references.collect(this.muya.editor.transactions.candidateState, state => this.getLabelInfo(state));
         return this.labels;

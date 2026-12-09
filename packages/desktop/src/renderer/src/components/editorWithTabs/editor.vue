@@ -1638,6 +1638,53 @@ const blurEditor = () => {
 
 const flushActiveEditor = () => {
   editor.value?.flush()
+  flushPendingContentChange()
+}
+
+// The derived document snapshot (markdown, word count, TOC) costs O(document)
+// on every engine commit, so it is coalesced and computed after the current
+// frame instead of synchronously inside `json-change`. Save, checkpoint, tab
+// switch and source-mode handoff force it through `flushPendingContentChange`.
+let pendingContentChangeTimer: ReturnType<typeof setTimeout> | null = null
+
+const snapshotContentChange = (id: string) => {
+  if (!editor.value) return
+  const markdown = editor.value.getMarkdown()
+  renderedDocumentId = id
+  renderedMarkdown = markdown
+  // Persist engine undo history separately from content-based save tracking.
+  const engineHistory = editor.value.getHistory()
+  engineHistoryByTab.set(id, engineHistory)
+  editorStore.LISTEN_FOR_CONTENT_CHANGE({
+    id,
+    markdown,
+    wordCount: muyaWordCount(markdown),
+    cursor: editor.value.getSelectionState(),
+    // Synthetic, desktop-shaped history so the store's save/dirty tracking
+    // keeps working (the engine history shape is incompatible).
+    history: makeSyntheticHistory(id, markdown),
+    toc: editor.value.getTOC()
+    // `blocks` is intentionally omitted: no consumer reads it, and deep-cloning
+    // the whole state tree on every keystroke is expensive on large documents.
+  })
+}
+
+const flushPendingContentChange = () => {
+  if (pendingContentChangeTimer === null) return
+  clearTimeout(pendingContentChangeTimer)
+  pendingContentChangeTimer = null
+  const id = currentFile.value?.id
+  if (id) snapshotContentChange(id)
+}
+
+const scheduleContentChange = () => {
+  if (pendingContentChangeTimer !== null) return
+  pendingContentChangeTimer = setTimeout(() => {
+    pendingContentChangeTimer = null
+    if (loadingContent || currentFile.value?.readOnly) return
+    const id = currentFile.value?.id
+    if (id) snapshotContentChange(id)
+  }, 0)
 }
 
 // The engine's `focus()` only sets the selection range; the contenteditable
@@ -1933,23 +1980,7 @@ onMounted(() => {
     if (!currentFile.value || !editor.value) return
     const { id } = currentFile.value
     if (!id) return
-    const markdown = editor.value.getMarkdown()
-    renderedDocumentId = id
-    renderedMarkdown = markdown
-    // Persist engine undo history separately from content-based save tracking.
-    const engineHistory = editor.value.getHistory()
-    engineHistoryByTab.set(id, engineHistory)
-    editorStore.LISTEN_FOR_CONTENT_CHANGE({
-      id,
-      markdown,
-      wordCount: muyaWordCount(markdown),
-      cursor: editor.value.getSelectionState(),
-      // Synthetic, desktop-shaped history so the store's save/dirty tracking
-      // keeps working (the engine history shape is incompatible).
-      history: makeSyntheticHistory(id, markdown),
-      toc: editor.value.getTOC(),
-      blocks: editor.value.getState()
-    })
+    scheduleContentChange()
   })
 
   // The engine does not emit `scroll`; listen on the scroll container directly

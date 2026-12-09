@@ -137,7 +137,9 @@ class JSONState {
     }
 
     getMarkdown() {
-        return this.getMarkdownFromState(this.getState());
+        // Serialize the live state read-only; `generate` never mutates its
+        // input, so the defensive deep clone is wasted work on large documents.
+        return this.getMarkdownFromState(this._state);
     }
 
     getTOC() {

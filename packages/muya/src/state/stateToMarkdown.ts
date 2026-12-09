@@ -13,6 +13,7 @@ import type {
     IOrderListState,
     IParagraphState,
     ISetextHeadingState,
+    ITableCellState,
     ITableState,
     ITaskListItemState,
     ITaskListState,
@@ -56,6 +57,25 @@ function wouldMergeAdjacentLists(previous: TListMeta, meta: TListMeta): boolean 
 
 function escapeText(str: string) {
     return str.replace(/(?<!\\)\|/g, '\\|');
+}
+
+interface ISerializedTableCell {
+    text: string;
+    width: number;
+}
+
+// Cell state objects keep their identity across ot-json1 applies, so the
+// escaped text and display width of untouched cells survive document edits.
+const serializedTableCells = new WeakMap<object, ISerializedTableCell>();
+
+function serializeTableCell(cell: ITableCellState): ISerializedTableCell {
+    const cached = serializedTableCells.get(cell);
+    if (cached)
+        return cached;
+    const text = escapeText(cell.text.replace(/^[ \t]+|(?<![ \t])[ \t]+$/g, ''));
+    const serialized = { text, width: stringWidth(text) };
+    serializedTableCells.set(cell, serialized);
+    return serialized;
 }
 
 export interface IExportMarkdownOptions {
@@ -541,7 +561,7 @@ export default class ExportMarkdown {
 
         for (const rowState of state.children) {
             tableData.push(
-                rowState.children.map(cell => escapeText(cell.text.replace(/^[ \t]+|(?<![ \t])[ \t]+$/g, ''))),
+                rowState.children.map(cell => serializeTableCell(cell)),
             );
         }
 
@@ -558,7 +578,7 @@ export default class ExportMarkdown {
             for (j = 0; j < cells; j++) {
                 columnWidth[j].width = Math.max(
                     columnWidth[j].width,
-                    stringWidth(tableData[i][j]) + 2,
+                    tableData[i][j].width + 2,
                 ); // add 2, because have two space around text
             }
         }
@@ -573,9 +593,9 @@ export default class ExportMarkdown {
                             // Pad by visual column width, not code-unit length,
                             // so combining marks and wide characters stay
                             // aligned (#1983). One leading space + cell + fill.
-                            const fill = columnWidth[j].width - 1 - stringWidth(cell);
+                            const fill = columnWidth[j].width - 1 - cell.width;
 
-                            return ` ${cell}${' '.repeat(Math.max(fill, 0))}`;
+                            return ` ${cell.text}${' '.repeat(Math.max(fill, 0))}`;
                         })
                         .join('|')
                 }|`;

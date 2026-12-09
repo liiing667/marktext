@@ -18,6 +18,7 @@ import { Search } from '../search';
 import Selection from '../selection';
 import { findContentDOM } from '../selection/dom';
 import { createTextSelectionState, resolveTextSelectionEndpoints } from '../selection/state';
+import type { IBlockChange } from '../state/blockDiff';
 import JSONState from '../state';
 import { createChangePayload } from '../state/changePayload';
 import { stateAtPath } from '../state/paths';
@@ -668,6 +669,36 @@ export class Editor {
         if (!this._muya.canMutate)
             return;
         return this.transactions.apply(operation, { ...options, selection, source, view: 'rebuild' });
+    }
+
+    /**
+     * Apply a source-mode handoff as independent per-region rebuilds. Each
+     * region becomes its own undo entry, so undo walks source edits one at a
+     * time instead of reverting the whole source-mode session together.
+     *
+     * `regions` are forward ops built against the evolving document and must
+     * be applied in order. The inverse of every applied op is recorded against
+     * the document state immediately before that region.
+     */
+    applySourceRegions(regions: IBlockChange[], selection: Nullable<TSelectionState>, source: ChangeSource) {
+        if (!this._muya.canMutate || regions.length === 0)
+            return;
+
+        this.transactions.assertStandalone();
+        this.transactions.flush();
+
+        regions.forEach(({ op }, index) => {
+            // rawState is the authoritative pre-apply tree and is never mutated
+            // by invert/apply, so avoid a full-document deep clone per region.
+            const prevDoc = this.jsonState.rawState;
+            this.transactions.apply(op, {
+                selection,
+                source,
+                view: 'rebuild',
+                history: 'ignore',
+            });
+            this.history.recordExternalChange(op, prevDoc, selection, index === 0);
+        });
     }
 
     setContent(content: TState[] | string, autoFocus = false) {

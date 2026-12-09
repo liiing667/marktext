@@ -742,6 +742,11 @@ watch(
       mediaViewer.value?.close()
       if (editor.value) {
         editor.value.hideAllFloatTools()
+        // A Chinese/Japanese IME composition may still be open when the user
+        // toggles modes. Finalize it before the WYSIWYG tree is hidden, or the
+        // confirmed candidate text is dropped and the next keystroke duplicates
+        // or loses the word being composed.
+        editor.value.commitComposition()
         // Flush the engine's queued rAF-batch ops into the tab before
         // sourceCode.vue mounts and snapshots `currentFile.markdown` — an edit
         // made in the same frame as the mode switch (e.g. a task-checkbox
@@ -1526,14 +1531,13 @@ const handleFileChange = (payload: unknown) => {
     captureHeadingFolds()
     // Returning from source-code mode: the WYSIWYG engine is never unmounted
     // while source mode is up (index.vue overlays it via `v-if`), so it still
-    // holds the PRE-source-mode document and undo history. Record the bulk
-    // source-mode edit as a SINGLE engine undo boundary via `replaceContent`
-    // (PG14 parity): the first Ctrl+Z after the handoff reverts the entire
-    // source-mode change in one step, matching legacy muyajs' full-state
-    // snapshot history. `replaceContent` builds a fully-invertible whole-document
-    // ot-json1 op and applies undo/redo via a full block-tree rebuild (never the
-    // incremental pick/drop walker), so arbitrary block-type changes round-trip
-    // safely.
+    // holds the PRE-source-mode document and undo history. Replay the source
+    // edits as independent per-region undo boundaries via `applySourceChanges`:
+    // text, table and list edits made at different positions stay separately
+    // undoable in their original order, interleaved with the WYSIWYG steps that
+    // preceded them, instead of collapsing the whole source session into one
+    // step. Every region replays through a full block-tree rebuild, so arbitrary
+    // block-type changes round-trip safely.
     //
     // Detection: only sourceCode.vue's onBeforeUnmount emits `file-changed` with
     // a source-mode index cursor AND no block-key `cursor` AND no `history`
@@ -1546,10 +1550,11 @@ const handleFileChange = (payload: unknown) => {
       (isIndexCursor(muyaIndexCursor) && !newCursor && payloadHistory == null)
 
     if (isSourceModeHandoff) {
-      // Record source edits as one undo boundary; remap the caret even when content is unchanged.
+      // Apply source edits as one undo step per changed region; remap the caret
+      // even when the content is unchanged.
       loadingContent = true
       try {
-        editor.value.replaceContent(newMarkdown, preSourceModeSelection)
+        editor.value.applySourceChanges(newMarkdown, preSourceModeSelection)
         if (id) {
           engineHistoryByTab.set(id, editor.value.getHistory())
           if (currentFile.value?.id === id)

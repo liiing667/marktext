@@ -5,6 +5,7 @@ import * as json1 from 'ot-json1';
 import { deepClone } from '../utils';
 import { getTOC } from './getTOC';
 
+import { diffBlockStates, type IBlockChange } from './blockDiff';
 import { MarkdownToState } from './markdownToState';
 import StateToMarkdown from './stateToMarkdown';
 
@@ -122,6 +123,16 @@ class JSONState {
             composed = json1.type.compose(composed, component);
 
         return composed;
+    }
+
+    /**
+     * Per-region invertible ops for a source-mode handoff. Each entry is one
+     * undo boundary; callers apply them in order against the evolving document.
+     */
+    buildBlockChanges(content: TState[] | string): IBlockChange[] {
+        const nextState
+            = typeof content === 'string' ? this.markdownToState(content) : content;
+        return diffBlockStates(this._state, nextState);
     }
 
     /**

@@ -12,6 +12,7 @@ import {
   captureSourceHistory,
   restoreSourceHistory
 } from '../../services/documentMode'
+import { createCompositionTracker } from '@/util/compositionTracker'
 import { ref, shallowRef, markRaw, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { usePreferencesStore } from '@/store/preferences'
@@ -132,6 +133,7 @@ const getMarkdownAndCursor = (cm: CodeMirror.Editor) => {
 
 const prepareTabSwitch = () => {
   if (tabId.value && editor.value) {
+    commitComposition(editor.value)
     const { cursor, markdown: newMarkdown } = getMarkdownAndCursor(editor.value)
     editorStore.LISTEN_FOR_CONTENT_CHANGE({
       id: tabId.value,
@@ -358,6 +360,13 @@ const saveContent = (cm: CodeMirror.Editor) => {
 let headingMarkdown = ''
 let headingLines: number[] = []
 
+// Finalize an open IME composition before unmount (mode/tab switch) so the
+// confirmed candidate text is captured instead of dropped.
+const composition = createCompositionTracker()
+const commitComposition = (cm: CodeMirror.Editor): void => {
+  composition.commit(cm.getInputField())
+}
+
 const setActiveHeadingAtLine = (line: number): void => {
   if (!editor.value) return
   const markdown = editor.value.getValue()
@@ -455,6 +464,10 @@ onMounted(() => {
     event.stopPropagation()
   })
 
+  const inputField = codeMirrorInstance.getInputField()
+  inputField.addEventListener('compositionstart', composition.handleCompositionStart)
+  inputField.addEventListener('compositionend', composition.handleCompositionEnd)
+
   if (isValidMuyaIndexCursor(muyaIndexCursor)) {
     const { anchor, focus } = muyaIndexCursor
     codeMirrorInstance.setSelection(anchor, focus, { scroll: true })
@@ -495,12 +508,16 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   registerSourceView(null)
   if (editor.value) {
+    commitComposition(editor.value)
     saveContent(editor.value)
     captureSourceHistory(
       tabId.value,
       editor.value,
       editorStore.tabs.find((tab) => tab.id === tabId.value)?.markdown
     )
+    const inputField = editor.value.getInputField()
+    inputField.removeEventListener('compositionstart', composition.handleCompositionStart)
+    inputField.removeEventListener('compositionend', composition.handleCompositionEnd)
   }
   viewDestroyed.value = true
 

@@ -417,6 +417,73 @@ export class Muya {
         return true;
     }
 
+    /**
+     * Apply source-mode markdown as independent per-region undo steps.
+     *
+     * Unlike {@link replaceContent}, which records the whole handoff as one
+     * boundary, this splits the edit into one entry per changed block region,
+     * preserving the granular undo/redo sequence the user built in source mode.
+     * Returns the number of recorded boundaries (0 when the text is unchanged).
+     */
+    applySourceChanges(content: string, recordSelection?: Nullable<TSelectionState>): number {
+        this.editor.transactions.assertStandalone()
+        this.flush()
+        const regions = this.editor.jsonState.buildBlockChanges(content)
+        if (regions.length === 0)
+            return 0
+
+        const selection = recordSelection !== undefined
+            ? recordSelection
+            : this.editor.selection.getSelectionState()
+        this.runDocumentUpdate(() => {
+            this.editor.applySourceRegions(
+                regions,
+                this.isReadOnly ? null : selection,
+                ChangeSource.Api,
+            )
+        })
+        this._refreshReadingPresentation()
+        return regions.length
+    }
+
+    /** Whether an IME composition is currently active inside the editor. */
+    get isComposing(): boolean {
+        return this.editor.isComposing
+    }
+
+    /**
+     * Commit an in-flight IME composition before the host hides the editor
+     * (e.g. toggling to source mode). Browsers otherwise drop the uncommitted
+     * candidate text when the contenteditable is unmounted, losing the
+     * characters the user already confirmed visually.
+     *
+     * Returns true when a composition was active and got committed.
+     */
+    commitComposition(): boolean {
+        if (!this.editor.isComposing)
+            return false
+
+        const active = this.editor.activeContentBlock
+        const domNode = active?.domNode
+        if (!active || !domNode || !this.domNode.contains(domNode)) {
+            // No block owns the composition; force the browser to finalize by
+            // moving focus so the engine's compositionend listener runs.
+            this.domNode.ownerDocument.body.focus()
+            return !this.editor.isComposing
+        }
+
+        const ownerDocument = domNode.ownerDocument
+        const data = ownerDocument.getSelection()?.toString() ?? ''
+        const event = new ownerDocument.defaultView!.CompositionEvent('compositionend', {
+            data,
+            bubbles: true,
+            cancelable: true,
+        })
+        domNode.dispatchEvent(event)
+        this.flush()
+        return !this.editor.isComposing
+    }
+
     setOptions(options: Partial<IMuyaOptions>, forceRender = false) {
         const reparse = forceRender && Object.keys(options).some(key => PARSE_AFFECTING_OPTIONS.has(key as keyof IMuyaOptions));
         if (forceRender)

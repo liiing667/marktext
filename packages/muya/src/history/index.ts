@@ -43,6 +43,8 @@ export interface ISerializedHistory {
     lastRecorded: number;
 }
 
+export const HISTORY_MAX_STACK = 1000;
+
 enum HistoryAction {
     UNDO = 'undo',
     REDO = 'redo',
@@ -50,7 +52,9 @@ enum HistoryAction {
 
 const DEFAULT_OPTIONS = {
     delay: 1000,
-    maxStack: 100,
+    // Source-mode handoffs and long editing sessions must keep every confirmed
+    // edit undoable; the host requirement is at least 1000 live history steps.
+    maxStack: HISTORY_MAX_STACK,
     userOnly: false,
 };
 
@@ -244,6 +248,32 @@ class History {
             return;
 
         this._stack.redo = [];
+        this._stack.undo.push({ operation: undoOperation, selection, rebuild: true });
+        this._lastRecorded = 0;
+
+        if (this._stack.undo.length > this._options.maxStack)
+            this._stack.undo.shift();
+    }
+
+    /**
+     * Record a pre-applied source-mode region as its own undo step. Used when
+     * one source-mode session splits into several independent regions: each
+     * region stays separately undoable instead of collapsing the session.
+     *
+     * `op` is the forward operation already applied to produce the current
+     * document, so the stack stores its inverse. Redo is cleared on the first
+     * region; later regions belong to the same handoff and must not touch it.
+     */
+    recordExternalChange(op: JSONOpList, prevDoc: readonly TState[], selection: Nullable<TSelectionState>, clearRedo: boolean) {
+        if (op.length === 0)
+            return;
+
+        const undoOperation = json1.type.invertWithDoc(op, asDoc(prevDoc));
+        if (!undoOperation || undoOperation.length === 0)
+            return;
+
+        if (clearRedo)
+            this._stack.redo = [];
         this._stack.undo.push({ operation: undoOperation, selection, rebuild: true });
         this._lastRecorded = 0;
 
